@@ -60,7 +60,9 @@ async function deliverCode(env: Env, user: UserRow, method: string, code: string
   return {
     ok: r.ok,
     needs_link: false,
-    message: r.ok ? "Code sent to your email." : `Email delivery failed: ${r.error}`,
+    message: r.ok
+      ? "Code sent to your email."
+      : "We couldn't send the email code right now. Tap “Verify via Telegram instead” to continue.",
   };
 }
 
