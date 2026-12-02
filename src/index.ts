@@ -2,9 +2,11 @@ import { Hono } from "hono";
 import type { Env } from "./types";
 import { json, now } from "./lib";
 import { getSettings, getWallet } from "./db";
+import { listPaymentMethods } from "./payments";
 import { auth, profile, sessionUser } from "./auth";
 import { wallet, matches, bets, support, push, publicApi } from "./routes";
 import { admin } from "./admin";
+import { virtualApi } from "./virtual-routes";
 import { handleTelegramUpdate } from "./telegram-webhook";
 import { runCron } from "./cron";
 import { apiHealth } from "./football";
@@ -24,6 +26,10 @@ app.get("/api/health", (c) =>
 
 app.get("/api/config", async (c) => {
   const s = await getSettings(c.env);
+  const [depositMethods, withdrawMethods] = await Promise.all([
+    listPaymentMethods(c.env, "deposit", true),
+    listPaymentMethods(c.env, "withdraw", true),
+  ]);
   return c.json({
     app_name: "GoalCron",
     tagline: "Bet On Every Goal, Live.",
@@ -36,6 +42,8 @@ app.get("/api/config", async (c) => {
     deposit_network: s.deposit_network,
     deposit_address: s.deposit_address,
     withdrawal_networks: s.withdrawal_networks.split(",").map((x: string) => x.trim()).filter(Boolean),
+    deposit_methods: depositMethods.map((m) => ({ id: m.id, name: m.name, network: m.network, address: m.address || "", details: m.details || "" })),
+    withdraw_methods: withdrawMethods.map((m) => ({ id: m.id, name: m.name, network: m.network })),
     support_online: s.support_online === "1",
     season: s.current_season,
     referral_bonus: Number(s.referral_bonus) || 0,
@@ -54,6 +62,7 @@ app.route("/api/bets", bets);
 app.route("/api/support", support);
 app.route("/api/push", push);
 app.route("/api/admin", admin);
+app.route("/api/virtual", virtualApi);
 
 app.post("/api/telegram/webhook", async (c) => {
   const secret = c.env.TELEGRAM_WEBHOOK_SECRET;

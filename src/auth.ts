@@ -14,6 +14,7 @@ import {
   hashPassword,
 } from "./lib";
 import { getSettings, getWallet, ensureWallet, findByEmail, setSetting, credit, logTx } from "./db";
+import { activeWithdrawNetworks } from "./payments";
 import { sendEmail, verificationEmail } from "./email";
 import { tgSend, BRAND } from "./telegram";
 import { notifyAdmins, notifyUser } from "./notify";
@@ -33,14 +34,38 @@ export function makeReferralCode(name: string): string {
   return base + Math.random().toString(36).slice(2, 7).toUpperCase();
 }
 
-async function createVerification(env: Env, user: UserRow, method: string) {
+async function createVerification(env: Env, user: UserRow, method: string, purpose = "signup") {
   const code = randomCode();
   await env.DB.prepare(
-    "INSERT INTO verification_codes (id, user_id, code, method, expires_at, created_at) VALUES (?,?,?,?,?,?)",
+    "INSERT INTO verification_codes (id, user_id, code, method, purpose, expires_at, created_at) VALUES (?,?,?,?,?,?,?)",
   )
-    .bind(uid("vc_"), user.id, code, method, now() + 600, now())
+    .bind(uid("vc_"), user.id, code, method, purpose, now() + 600, now())
     .run();
   return code;
+}
+
+async function createResetCode(env: Env, user: UserRow, method: string) {
+  const recent = await env.DB.prepare(
+    "SELECT COUNT(*) as c FROM verification_codes WHERE user_id = ? AND purpose = 'reset' AND created_at > ?",
+  ).bind(user.id, now() - 600).first<{ c: number }>();
+  if ((recent?.c || 0) >= 3) return { error: "Maximum 3 reset codes per 10 minutes. Please wait." };
+  const last = await env.DB.prepare(
+    "SELECT created_at FROM verification_codes WHERE user_id = ? AND purpose = 'reset' ORDER BY created_at DESC LIMIT 1",
+  ).bind(user.id).first<{ created_at: number }>();
+  if (last && now() - last.created_at < 60) {
+    return { error: `Please wait ${60 - (now() - last.created_at)} seconds before requesting another code.` };
+  }
+  const code = await createVerification(env, user, method, "reset");
+  let delivered = await deliverCode(env, user, method, code);
+  if (!delivered.ok && method === "email" && user.telegram_linked && user.telegram_chat_id) {
+    const ok = await tgSend(
+      env,
+      user.telegram_chat_id,
+      `${BRAND}\n<b>Your GoalCron password reset code</b>\n\n<code>${code}</code>\n\nExpires in 10 minutes.`,
+    );
+    if (ok) delivered = { ok: true, needs_link: false, message: "Code sent to Telegram (email delivery is unavailable)." };
+  }
+  return { code, delivered };
 }
 
 async function deliverCode(env: Env, user: UserRow, method: string, code: string) {
@@ -195,7 +220,7 @@ auth.post("/verify", async (c) => {
   if (user.is_verified) return c.json({ ok: true, message: "Already verified." });
 
   const row = await c.env.DB.prepare(
-    "SELECT * FROM verification_codes WHERE user_id = ? AND code = ? AND used = 0 ORDER BY created_at DESC LIMIT 1",
+    "SELECT * FROM verification_codes WHERE user_id = ? AND code = ? AND used = 0 AND purpose = 'signup' ORDER BY created_at DESC LIMIT 1",
   )
     .bind(user.id, code)
     .first<any>();
@@ -298,6 +323,45 @@ auth.post("/reset-password", async (c) => {
   return c.json({ ok: true, message: "Password updated. You can now log in." });
 });
 
+auth.post("/forgot-password-code", async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const email = String(b.email || "").trim().toLowerCase();
+  const method = b.method === "telegram" ? "telegram" : "email";
+  const user = await findByEmail(c.env, email);
+  const generic = { ok: true, message: "If that account exists, a 6-digit reset code has been sent." };
+  if (!user) return c.json(generic);
+  if (method === "telegram" && !user.telegram_linked) {
+    return c.json({ ok: false, error: "Telegram is not linked to this account. Use email instead.", needs_telegram_link: true }, 400);
+  }
+  const r = await createResetCode(c.env, user, method);
+  if (r.error) return c.json({ error: r.error }, 429);
+  if (!r.delivered?.ok) {
+    return c.json({ ok: false, error: "We could not deliver the code. Use Telegram or try again shortly.", needs_telegram_link: r.delivered?.needs_link }, 400);
+  }
+  return c.json({ ...generic, method, message: r.delivered?.message || "A 6-digit reset code has been sent." });
+});
+
+auth.post("/reset-password-code", async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const email = String(b.email || "").trim().toLowerCase();
+  const code = String(b.code || "").trim();
+  const password = String(b.password || "");
+  if (password.length < 6) return c.json({ error: "Password must be at least 6 characters." }, 400);
+  const user = await findByEmail(c.env, email);
+  if (!user) return c.json({ error: "Invalid code or account." }, 400);
+  const row = await c.env.DB.prepare(
+    "SELECT * FROM verification_codes WHERE user_id = ? AND code = ? AND used = 0 AND purpose = 'reset' ORDER BY created_at DESC LIMIT 1",
+  ).bind(user.id, code).first<any>();
+  if (!row) return c.json({ error: "Incorrect reset code." }, 400);
+  if (row.expires_at < now()) return c.json({ error: "This code has expired. Request a new one." }, 400);
+  const hash = await hashPassword(password);
+  await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE users SET password_hash = ? WHERE id = ?").bind(hash, user.id),
+    c.env.DB.prepare("UPDATE verification_codes SET used = 1 WHERE id = ?").bind(row.id),
+  ]);
+  return c.json({ ok: true, message: "Password updated. You can now log in." });
+});
+
 export const profile = new Hono<{ Bindings: Env }>();
 
 profile.use("*", async (c, next) => {
@@ -310,6 +374,66 @@ profile.use("*", async (c, next) => {
 function currentUser(c: any): UserRow {
   return c.get("user");
 }
+
+profile.post("/avatar", async (c) => {
+  const user = currentUser(c);
+  const b = await c.req.json().catch(() => ({}));
+  const image = typeof b.image === "string" ? b.image : "";
+  if (!image) return c.json({ error: "Choose an image first." }, 400);
+  if (!/^data:image\/(png|jpeg|jpg|webp);base64,/.test(image)) return c.json({ error: "Invalid image format." }, 400);
+  if (image.length > 300000) return c.json({ error: "Image is too large. Use an image under 200KB." }, 400);
+  await c.env.DB.prepare("UPDATE users SET avatar_url = ? WHERE id = ?").bind(image, user.id).run();
+  const fresh = (await c.env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user.id).first<UserRow>())!;
+  return c.json({ ok: true, user: publicUser(fresh, await getWallet(c.env, user.id)) });
+});
+
+profile.post("/withdrawal-pin", async (c) => {
+  const user = currentUser(c);
+  const b = await c.req.json().catch(() => ({}));
+  const pin = String(b.pin || "").trim();
+  const password = String(b.password || "");
+  if (!/^[0-9]{4,6}$/.test(pin)) return c.json({ error: "PIN must be 4 to 6 digits." }, 400);
+  if (!(await verifyPassword(password, user.password_hash))) {
+    return c.json({ error: "Your account password is incorrect." }, 400);
+  }
+  const hash = await hashPassword(pin);
+  await c.env.DB.prepare("UPDATE users SET withdrawal_pin_hash = ?, withdrawal_pin_at = ? WHERE id = ?")
+    .bind(hash, now(), user.id)
+    .run();
+  return c.json({ ok: true, message: "Withdrawal PIN saved." });
+});
+
+profile.post("/password-code", async (c) => {
+  const user = currentUser(c);
+  const b = await c.req.json().catch(() => ({}));
+  const method = b.method === "telegram" ? "telegram" : "email";
+  if (method === "telegram" && !user.telegram_linked) {
+    return c.json({ error: "Telegram is not linked to your account. Use email instead.", needs_telegram_link: true }, 400);
+  }
+  const r = await createResetCode(c.env, user, method);
+  if (r.error) return c.json({ error: r.error }, 429);
+  if (!r.delivered?.ok) return c.json({ error: "We could not deliver the code. Try another method.", needs_telegram_link: r.delivered?.needs_link }, 400);
+  return c.json({ ok: true, message: r.delivered?.message || `Reset code sent via ${method}.` });
+});
+
+profile.post("/reset-password-code", async (c) => {
+  const user = currentUser(c);
+  const b = await c.req.json().catch(() => ({}));
+  const code = String(b.code || "").trim();
+  const password = String(b.password || "");
+  if (password.length < 6) return c.json({ error: "Password must be at least 6 characters." }, 400);
+  const row = await c.env.DB.prepare(
+    "SELECT * FROM verification_codes WHERE user_id = ? AND code = ? AND used = 0 AND purpose = 'reset' ORDER BY created_at DESC LIMIT 1",
+  ).bind(user.id, code).first<any>();
+  if (!row) return c.json({ error: "Incorrect reset code." }, 400);
+  if (row.expires_at < now()) return c.json({ error: "This code has expired." }, 400);
+  const hash = await hashPassword(password);
+  await c.env.DB.batch([
+    c.env.DB.prepare("UPDATE users SET password_hash = ? WHERE id = ?").bind(hash, user.id),
+    c.env.DB.prepare("UPDATE verification_codes SET used = 1 WHERE id = ?").bind(row.id),
+  ]);
+  return c.json({ ok: true, message: "Password updated." });
+});
 
 profile.get("/me", async (c) => {
   const user = currentUser(c);
@@ -346,8 +470,8 @@ profile.post("/withdrawal-method", async (c) => {
   const b = await c.req.json().catch(() => ({}));
   const network = String(b.network || "").trim();
   const address = String(b.address || "").trim();
-  const allowed = (await getSettings(c.env)).withdrawal_networks.split(",").map((s) => s.trim());
-  if (!network || !allowed.includes(network)) {
+  const allowed = await activeWithdrawNetworks(c.env);
+  if (!network || (allowed.length && !allowed.includes(network))) {
     return c.json({ error: "Choose a supported crypto network." }, 400);
   }
   if (address.length < 10 || address.length > 200 || !/^[a-zA-Z0-9:_\-]+$/.test(address)) {

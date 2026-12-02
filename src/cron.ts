@@ -4,6 +4,7 @@ import { notifyUser } from "./notify";
 import { refreshDaySheets } from "./football";
 import { settleBets } from "./bets";
 import { notifyAdmins } from "./notify";
+import { ensureVirtualRounds, settleVirtualBets } from "./virtual";
 
 const LIVE = ["1H", "2H", "HT", "ET", "P", "LIVE"];
 const FINAL = ["FT", "AET", "PEN"];
@@ -100,6 +101,15 @@ export async function runCron(env: Env) {
     }
   } catch {
     // ignore
+  }
+  try {
+    await ensureVirtualRounds(env);
+    const vr = await settleVirtualBets(env);
+    if (vr.settled > 0) {
+      await notifyAdmins(env, `Virtual settlement: ${vr.settled} bet(s) settled.`);
+    }
+  } catch {
+    // virtual engine must never break the cron
   }
   // quota + key failure alert (throttled)
   try {

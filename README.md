@@ -26,6 +26,15 @@ A complete, production-deployed football betting platform built on **Cloudflare 
 - Profile: withdrawal method, notification toggles, password, Telegram link, referrals, logout.
 - Bottom navigation: Home · Matches · My Bets · Wallet · Support · Profile.
 
+### v2 additions
+- **Admin-editable payment methods**: deposit addresses and withdrawal networks live in `payment_methods`; Admin → Payments can add, edit, enable/disable and delete them. User deposit/withdrawal screens use the active methods instantly.
+- **Admin messaging**: Admin → Users → send in-app, email or **Telegram** messages to a specific user.
+- **Profile pictures**: users and admins can upload an avatar (compressed client-side, stored on the user record). Admin can also set a user's photo.
+- **Withdrawal PIN**: users set a 4–6 digit PIN (account password required). Every withdrawal requires the PIN; admin can reset it.
+- **Code-based password reset**: from the login page or Profile, request a 6-digit code by email or Telegram and set a new password. Email failures automatically fall back to Telegram if linked.
+- **Virtual football**: 310 teams across 4 leagues (80/70/100/60), new round every 3 minutes, 20 matches per league per round, live minute/scores, virtual betting with the same plans/wallet, settlement and notifications, plus Admin → Virtual Teams editing.
+- **Analytics engine**: Admin → Analytics tracks GGR, stakes, payouts, deposits, withdrawals, users, conversion, win rate, ARPU, real vs virtual bets, daily series, top users and infrastructure usage.
+
 ### Match list + live scores (free display layer)
 - **ESPN public scoreboards** power the match list and live scores — no key, no daily quota:
   `eng.1`, `esp.1`, `ita.1`, `ger.1`, `fra.1`, `bra.1`, `uefa.champions`.
@@ -105,6 +114,10 @@ GET  /api/plans                 GET /api/matches?league=&category=&search=&date=
 GET  /api/matches/live          GET /api/matches/live?bet_id=
 GET  /api/matches/:id           GET /api/standings/:leagueId      GET /api/search?q=
 POST /api/bets/place            GET /api/bets/my | /api/bets/:id
+GET  /api/virtual/leagues | /teams | /matches
+POST /api/virtual/bets/place    GET /api/virtual/bets/my
+POST /api/profile/avatar | withdrawal-pin | password-code | reset-password-code
+POST /api/admin/payment-methods (CRUD) | /api/admin/virtual/* | /api/admin/analytics
 GET  /api/wallet/summary        POST /api/wallet/deposit | withdraw
 GET  /api/wallet/transactions | deposits | withdrawals
 GET/POST /api/support/messages  POST /api/support/read

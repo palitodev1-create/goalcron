@@ -2,6 +2,8 @@ import { Hono } from "hono";
 import type { Env, UserRow } from "./types";
 import { ALLOWED_LEAGUES, LEAGUE_IDS, dayString, money, now, uid } from "./lib";
 import { credit, debit, getSettings, getWallet, logTx, setSetting } from "./db";
+import { verifyPassword } from "./lib";
+import { activeWithdrawNetworks, getPaymentMethod, listPaymentMethods } from "./payments";
 import { notifyAdmins, notifyUser } from "./notify";
 import { sendEmail } from "./email";
 import {
@@ -16,6 +18,7 @@ import {
   refreshUpcoming,
 } from "./football";
 import { getBetsForUser, placeBet, settleBets, BetError } from "./bets";
+import { virtualBetsForUser } from "./virtual";
 import { getEspnMatches, getEspnLive, findEspnForTeams, mergeApiForBetting, type DisplayMatch } from "./espn";
 
 export const wallet = new Hono<{ Bindings: Env }>();
@@ -38,6 +41,10 @@ wallet.get("/summary", async (c) => {
   if (!user) return c.json({ error: "Unauthorized" }, 401);
   const w = await getWallet(c.env, user.id);
   const s = await getSettings(c.env);
+  const [depositMethods, withdrawMethods] = await Promise.all([
+    listPaymentMethods(c.env, "deposit", true),
+    listPaymentMethods(c.env, "withdraw", true),
+  ]);
   return c.json({
     deposit_balance: w.deposit_balance,
     withdrawal_balance: w.withdrawal_balance,
@@ -46,7 +53,10 @@ wallet.get("/summary", async (c) => {
     min_withdrawal: Number(s.min_withdrawal),
     deposit_network: s.deposit_network,
     deposit_address: s.deposit_address,
-    withdrawal_networks: s.withdrawal_networks.split(",").map((x) => x.trim()).filter(Boolean),
+    deposit_methods: depositMethods.map((m) => ({ id: m.id, name: m.name, network: m.network, address: m.address || "", details: m.details || "" })),
+    withdraw_methods: withdrawMethods.map((m) => ({ id: m.id, name: m.name, network: m.network })),
+    withdrawal_networks: withdrawMethods.map((m) => m.network),
+    has_withdrawal_pin: !!(user as any).withdrawal_pin_hash,
     withdrawal_network: user.withdrawal_network,
     withdrawal_address: user.withdrawal_address,
   });
@@ -62,14 +72,23 @@ wallet.post("/deposit", async (c) => {
   if (!isFinite(amount) || amount < min) return c.json({ error: `Minimum deposit is ${money(min)}.` }, 400);
   const txHash = String(b.tx_hash || "").trim();
   if (txHash.length < 8) return c.json({ error: "Enter the transaction hash / reference for your transfer." }, 400);
-  if (!s.deposit_address) {
-    return c.json({ error: "Deposit address is not configured yet. Please contact support." }, 400);
+
+  let method = b.method_id ? await getPaymentMethod(c.env, String(b.method_id)) : null;
+  if (method && (method.kind !== "deposit" || !method.active)) method = null;
+  if (!method) {
+    const methods = await listPaymentMethods(c.env, "deposit", true);
+    method = methods.find((m) => (m.address || "").trim()) || null;
   }
+  const address = (method?.address || s.deposit_address || "").trim();
+  if (!address) {
+    return c.json({ error: "No deposit address is configured yet. Please contact support or choose another payment method." }, 400);
+  }
+  const network = method?.network || String(b.network || s.deposit_network);
   const id = uid("dep_");
   await c.env.DB.prepare(
     "INSERT INTO deposits (id, user_id, amount, method, network, tx_hash, status, created_at) VALUES (?,?,?,?,?,?, 'PENDING', ?)",
   )
-    .bind(id, user.id, amount, "crypto", String(b.network || s.deposit_network), txHash, now())
+    .bind(id, user.id, amount, method?.name || "crypto", network, txHash, now())
     .run();
   await logTx(c.env, user.id, "DEPOSIT_REQUEST", amount, "deposit", "PENDING", id, "Awaiting admin confirmation");
   await notifyAdmins(c.env, `New deposit request: ${user.name} (${user.email}) for ${money(amount)}.`);
@@ -109,6 +128,16 @@ wallet.post("/withdraw", async (c) => {
   if (!isFinite(amount) || amount < min) return c.json({ error: `Minimum withdrawal is ${money(min)}.` }, 400);
   if (!user.withdrawal_network || !user.withdrawal_address) {
     return c.json({ error: "Add your crypto withdrawal method in Profile before withdrawing." }, 400);
+  }
+  if (!(user as any).withdrawal_pin_hash) {
+    return c.json({ error: "Set your withdrawal PIN in Profile before withdrawing." }, 400);
+  }
+  if (!(await verifyPassword(String(b.pin || ""), (user as any).withdrawal_pin_hash))) {
+    return c.json({ error: "Incorrect withdrawal PIN." }, 400);
+  }
+  const networks = await activeWithdrawNetworks(c.env);
+  if (networks.length && !networks.includes(user.withdrawal_network || "")) {
+    return c.json({ error: "Your saved withdrawal network is no longer available. Update it in Profile." }, 400);
   }
   const w = await getWallet(c.env, user.id);
   if (amount > w.withdrawal_balance) {
@@ -463,7 +492,11 @@ bets.get("/my", async (c) => {
   const user = await requireUser(c);
   if (!user) return c.json({ error: "Unauthorized" }, 401);
   const status = c.req.query("status") || "ALL";
-  const list = await getBetsForUser(c.env, user.id, status);
+  const [real, virtual] = await Promise.all([
+    getBetsForUser(c.env, user.id, status),
+    virtualBetsForUser(c.env, user.id, status),
+  ]);
+  const list = [...real, ...virtual].sort((a: any, b: any) => b.created_at - a.created_at);
   return c.json({
     bets: list,
     counts: {
@@ -471,6 +504,7 @@ bets.get("/my", async (c) => {
       won: list.filter((b: any) => b.status === "WON").length,
       lost: list.filter((b: any) => b.status === "LOST").length,
       refunded: list.filter((b: any) => b.status === "REFUNDED").length,
+      virtual: virtual.length,
     },
   });
 });
@@ -478,7 +512,7 @@ bets.get("/my", async (c) => {
 bets.get("/:id", async (c) => {
   const user = await requireUser(c);
   if (!user) return c.json({ error: "Unauthorized" }, 401);
-  const list = await getBetsForUser(c.env, user.id);
+  const list = [...(await getBetsForUser(c.env, user.id)), ...(await virtualBetsForUser(c.env, user.id))];
   const bet = list.find((b: any) => b.id === c.req.param("id"));
   if (!bet) return c.json({ error: "Bet not found" }, 404);
   return c.json({ bet });

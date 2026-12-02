@@ -6,6 +6,8 @@ import { notifyAdmins, notifyUser } from "./notify";
 import { sendEmail } from "./email";
 import { apiHealth, apiFootball, refreshLive } from "./football";
 import { sendPushToUser } from "./push";
+import { createPaymentMethod, deletePaymentMethod, listPaymentMethods, updatePaymentMethod } from "./payments";
+import { settleVirtualBets, virtualOverview, virtualTeams } from "./virtual";
 import { tgSend, BRAND } from "./telegram";
 
 export const admin = new Hono<{ Bindings: Env }>();
@@ -115,7 +117,7 @@ admin.post("/users/:id/block", async (c) => {
 admin.post("/users/:id/message", async (c) => {
   const id = c.req.param("id");
   const b = await c.req.json().catch(() => ({}));
-  const type = b.type === "email" ? "email" : "inapp";
+  const type = b.type === "email" ? "email" : b.type === "telegram" ? "telegram" : "inapp";
   const message = String(b.message || "").trim();
   const subject = String(b.subject || "Message from GoalCron").trim();
   if (!message) return c.json({ error: "Message cannot be empty." }, 400);
@@ -128,6 +130,18 @@ admin.post("/users/:id/message", async (c) => {
     });
     if (!r.ok) return c.json({ error: r.error || "Email failed" }, 400);
     return c.json({ ok: true, message: "Email sent." });
+  }
+
+  if (type === "telegram") {
+    if (!u.telegram_linked || !u.telegram_chat_id) {
+      return c.json({ error: "This user has not linked Telegram." }, 400);
+    }
+    const sent = await tgSend(c.env, u.telegram_chat_id, `${BRAND}\n<b>Message from GoalCron</b>\n${escapeText(message)}`);
+    if (!sent) return c.json({ error: "Telegram delivery failed." }, 400);
+    await c.env.DB.prepare("INSERT INTO notifications (id,user_id,title,body,url,created_at) VALUES (?,?,?,?,?,?)")
+      .bind(uid("nt_"), id, "Telegram message", message.slice(0, 500), "/#/support", now())
+      .run();
+    return c.json({ ok: true, message: "Telegram message sent." });
   }
 
   await c.env.DB.prepare(
@@ -150,6 +164,22 @@ admin.post("/users/:id/message", async (c) => {
 admin.post("/users/:id/verify", async (c) => {
   await c.env.DB.prepare("UPDATE users SET is_verified = 1 WHERE id = ?").bind(c.req.param("id")).run();
   return c.json({ ok: true });
+});
+
+admin.post("/users/:id/avatar", async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const image = typeof b.image === "string" ? b.image : "";
+  if (!/^data:image\/(png|jpeg|jpg|webp);base64,/.test(image)) return c.json({ error: "Invalid image." }, 400);
+  if (image.length > 300000) return c.json({ error: "Image too large (max 200KB)." }, 400);
+  await c.env.DB.prepare("UPDATE users SET avatar_url = ? WHERE id = ?").bind(image, c.req.param("id")).run();
+  return c.json({ ok: true });
+});
+
+admin.post("/users/:id/reset-pin", async (c) => {
+  await c.env.DB.prepare("UPDATE users SET withdrawal_pin_hash = NULL, withdrawal_pin_at = NULL WHERE id = ?")
+    .bind(c.req.param("id"))
+    .run();
+  return c.json({ ok: true, message: "Withdrawal PIN reset. The user must set a new one." });
 });
 
 admin.post("/users/:id/adjust", async (c) => {
@@ -615,6 +645,88 @@ admin.post("/refresh-upcoming", async (c) => {
 admin.post("/refresh", async (c) => {
   const r = await refreshLive(c.env, true);
   return c.json({ ok: true, stale: r.stale, count: r.data?.response?.length || 0, error: r.error || null });
+});
+
+/* ------------------------------- PAYMENT METHODS ------------------------------- */
+
+admin.get("/payment-methods", async (c) => {
+  const kind = c.req.query("kind") as "deposit" | "withdraw" | undefined;
+  return c.json({ methods: await listPaymentMethods(c.env, kind, false) });
+});
+
+admin.post("/payment-methods", async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  try {
+    const id = await createPaymentMethod(c.env, b);
+    return c.json({ ok: true, id });
+  } catch (e: any) {
+    return c.json({ error: e.message }, 400);
+  }
+});
+
+admin.patch("/payment-methods/:id", async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  try {
+    await updatePaymentMethod(c.env, c.req.param("id"), b);
+    return c.json({ ok: true });
+  } catch (e: any) {
+    return c.json({ error: e.message }, 400);
+  }
+});
+
+admin.delete("/payment-methods/:id", async (c) => {
+  await deletePaymentMethod(c.env, c.req.param("id"));
+  return c.json({ ok: true });
+});
+
+/* ------------------------------- VIRTUAL ------------------------------- */
+
+admin.get("/virtual/overview", async (c) => c.json({ leagues: await virtualOverview(c.env) }));
+
+admin.get("/virtual/teams", async (c) => {
+  const league = c.req.query("league") || "";
+  const search = String(c.req.query("search") || "").trim();
+  const rows = search
+    ? await c.env.DB.prepare("SELECT * FROM virtual_teams WHERE name LIKE ? ORDER BY league_id, points DESC, name LIMIT 500")
+        .bind(`%${search}%`)
+        .all<any>()
+    : league
+      ? await c.env.DB.prepare("SELECT * FROM virtual_teams WHERE league_id = ? ORDER BY points DESC, name LIMIT 500").bind(league).all<any>()
+      : await c.env.DB.prepare("SELECT * FROM virtual_teams ORDER BY league_id, points DESC, name LIMIT 500").all<any>();
+  return c.json({ teams: rows.results || [] });
+});
+
+admin.patch("/virtual/teams/:id", async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const current = await c.env.DB.prepare("SELECT * FROM virtual_teams WHERE id = ?").bind(c.req.param("id")).first<any>();
+  if (!current) return c.json({ error: "Team not found" }, 404);
+  const name = b.name !== undefined ? String(b.name).trim() : current.name;
+  const attack = b.attack !== undefined ? Math.max(50, Math.min(99, Number(b.attack))) : current.attack;
+  const defense = b.defense !== undefined ? Math.max(50, Math.min(99, Number(b.defense))) : current.defense;
+  const color = b.color !== undefined ? String(b.color) : current.color;
+  const active = b.active !== undefined ? (b.active ? 1 : 0) : current.active;
+  await c.env.DB.prepare("UPDATE virtual_teams SET name=?, attack=?, defense=?, color=?, active=? WHERE id=?")
+    .bind(name, attack, defense, color, active, c.req.param("id"))
+    .run();
+  return c.json({ ok: true });
+});
+
+admin.post("/virtual/refresh", async (c) => {
+  const settled = await settleVirtualBets(c.env);
+  return c.json({ ok: true, ...settled, leagues: await virtualOverview(c.env) });
+});
+
+admin.post("/virtual/settle", async (c) => {
+  const r = await settleVirtualBets(c.env);
+  return c.json({ ok: true, ...r });
+});
+
+/* ------------------------------- ANALYTICS ------------------------------- */
+
+admin.get("/analytics", async (c) => {
+  const { analytics } = await import("./analytics");
+  const days = Math.max(7, Math.min(90, Number(c.req.query("days") || 30)));
+  return c.json(await analytics(c.env, days));
 });
 
 /* ------------------------------- ANNOUNCEMENTS ------------------------------- */

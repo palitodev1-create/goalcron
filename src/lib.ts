@@ -155,6 +155,8 @@ export function publicUser(u: UserRow, wallet?: { deposit_balance: number; withd
     verification_method: u.verification_method,
     telegram_linked: !!u.telegram_linked,
     telegram_username: u.telegram_username,
+    avatar_url: (u as any).avatar_url || null,
+    has_withdrawal_pin: !!(u as any).withdrawal_pin_hash,
     withdrawal_network: u.withdrawal_network,
     withdrawal_address: u.withdrawal_address,
     notify: {

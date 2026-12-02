@@ -179,6 +179,7 @@ function render() {
   if (path === "/reset") return renderReset(params);
   if (path === "/home" || path === "/") return renderHome();
   if (path === "/matches") return renderMatches(null);
+  if (path === "/virtual") return renderVirtual();
   if (path.startsWith("/bet/")) return renderMatches(path.split("/")[2]);
   if (path === "/my-bets") return renderMyBets();
   if (path === "/wallet") return renderWallet();
@@ -382,22 +383,56 @@ function renderVerify(params) {
   });
 }
 
-function renderForgot() {
+function renderForgot(mode = "link") {
   authFrame(`<div class="card">
     <h2 style="margin:0 0 4px;font-size:18px">Reset your password</h2>
-    <p class="small muted" style="margin:0 0 14px">We'll email you a secure reset link.</p>
+    <p class="small muted" style="margin:0 0 12px">Choose how you want to recover your account.</p>
+    <div class="auth-tabs" style="margin-bottom:12px">
+      <button class="${mode === "link" ? "active" : ""}" id="fg-link">Email link</button>
+      <button class="${mode === "code" ? "active" : ""}" id="fg-code">6-digit code</button>
+    </div>
     <div id="ferr"></div>
-    <form id="forgot-form"><div class="field"><label class="label">Email</label><input class="input" type="email" name="email" required placeholder="you@email.com" /></div>
-    <button class="btn block">Send reset link</button></form>
+    ${mode === "link" ? `
+      <form id="forgot-form"><div class="field"><label class="label">Email</label><input class="input" type="email" name="email" required placeholder="you@email.com" /></div>
+      <button class="btn block">Send reset link</button></form>` : `
+      <form id="fcode-form">
+        <div class="field"><label class="label">Email</label><input class="input" type="email" name="email" required placeholder="you@email.com" /></div>
+        <div class="field"><label class="label">Send code via</label><select class="input" id="fcode-method"><option value="email">Email</option><option value="telegram">Telegram</option></select></div>
+        <button class="btn ghost block" type="button" id="fcode-send">Send 6-digit code</button>
+      </form>
+      <div class="divider"></div>
+      <form id="fcode-reset">
+        <div class="field"><label class="label">6-digit code</label><input class="input" name="code" maxlength="6" inputmode="numeric" required /></div>
+        <div class="field"><label class="label">New password</label><input class="input" type="password" name="password" minlength="6" required /></div>
+        <button class="btn block">Reset password</button>
+      </form>`}
     <div class="small dim" style="margin-top:12px;text-align:center"><a href="#/auth">← Back to login</a></div>
   </div>`);
-  $("#forgot-form").addEventListener("submit", async (e) => {
+  $("#fg-link").addEventListener("click", () => renderForgot("link"));
+  $("#fg-code").addEventListener("click", () => renderForgot("code"));
+  const err = (m) => { $("#ferr").innerHTML = `<div class="err" style="margin-bottom:10px">${esc(m)}</div>`; };
+  $("#forgot-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const email = new FormData(e.target).get("email");
     try {
-      const d = await api("/auth/forgot-password", { method: "POST", body: { email } });
+      const d = await api("/auth/forgot-password", { method: "POST", body: { email: new FormData(e.target).get("email") } });
       $("#ferr").innerHTML = `<div class="okbox" style="margin-bottom:10px">${esc(d.message)}</div>`;
-    } catch (ex) { $("#ferr").innerHTML = `<div class="err" style="margin-bottom:10px">${esc(ex.message)}</div>`; }
+    } catch (ex) { err(ex.message); }
+  });
+  $("#fcode-send")?.addEventListener("click", async () => {
+    const email = $("#fcode-form input[name=email]").value.trim();
+    if (!email) return err("Enter your email first.");
+    try {
+      const d = await api("/auth/forgot-password-code", { method: "POST", body: { email, method: $("#fcode-method").value } });
+      $("#ferr").innerHTML = `<div class="okbox" style="margin-bottom:10px">${esc(d.message)}</div>`;
+    } catch (ex) { err(ex.message); }
+  });
+  $("#fcode-reset")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      const d = await api("/auth/reset-password-code", { method: "POST", body: { email: $("#fcode-form input[name=email]").value.trim(), code: f.get("code"), password: f.get("password") } });
+      $("#ferr").innerHTML = `<div class="okbox" style="margin-bottom:10px">${esc(d.message)}</div>`;
+    } catch (ex) { err(ex.message); }
   });
 }
 
@@ -453,6 +488,12 @@ async function renderHome() {
     <div class="section-title"><h2>Live right now</h2><a class="link" href="#/matches">All matches →</a></div>
     ${live.length ? `<div class="live-strip">${live.slice(0, 8).map(liveMini).join("")}</div>` : `<div class="card tight small muted">No matches are live at this moment. Check upcoming fixtures below.</div>`}
 
+    <a class="card glow" href="#/virtual" style="display:block;margin-top:14px;border-color:rgba(198,255,74,.3);background:radial-gradient(500px 180px at 90% 0%,rgba(198,255,74,.12),#0a1710)">
+      <div class="row between"><div><div class="pill" style="color:var(--lime);border-color:rgba(198,255,74,.35);background:rgba(198,255,74,.08)">🎮 VIRTUAL</div>
+      <b style="display:block;font-size:16px;margin-top:7px">310 teams · 80 matches every 3 minutes</b>
+      <div class="tiny muted" style="margin-top:3px">Four virtual leagues. Live scores. Same plans, same payouts.</div></div>
+      <span style="color:var(--lime)">${icon("arrow")}</span></div>
+    </a>
     <div class="section-title"><h2>Betting plans</h2><span class="tiny dim">9 leagues · fixed rates</span></div>
     <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(240px,1fr))">
       ${plans.map(planCard).join("") || `<div class="card small muted">No plans are active right now. Please check back shortly.</div>`}
@@ -566,7 +607,7 @@ async function renderMatches(planId) {
   }
   S.filters = { category: "all", search: "", status: "" };
   mount(`
-    ${planId ? `<div class="card tight glow" id="plan-bar"></div>` : `<div class="row between" style="margin-bottom:10px"><div><h2 style="margin:0;font-size:19px">Matches</h2><div class="tiny dim">All competitions · Africa/Lagos time</div></div><a class="btn sm ghost" href="#/home">Plans</a></div>`}
+    ${planId ? `<div class="card tight glow" id="plan-bar"></div>` : `<div class="row between" style="margin-bottom:10px"><div><h2 style="margin:0;font-size:19px">Matches</h2><div class="tiny dim">All competitions · Africa/Lagos time</div></div><div class="row" style="gap:6px"><a class="btn sm ghost" href="#/home">Plans</a><a class="btn sm" href="#/virtual">Virtual</a></div></div>`}
     <div class="card tight" style="margin:10px 0">
       <div class="row" style="gap:8px;margin-bottom:9px">
         <div style="position:relative;flex:1">
@@ -864,7 +905,7 @@ function renderBets(list) {
     const liveCount = b.selections.filter((s) => s.live).length;
     return `<div class="bet-card">
       <div class="bet-head">
-        <div><div class="row" style="gap:6px"><b style="font-size:13.5px">${esc(b.plan_name)}</b><span class="pill ${pill}">${b.status}</span></div>
+        <div><div class="row" style="gap:6px"><b style="font-size:13.5px">${esc(b.plan_name)}</b><span class="pill ${pill}">${b.status}</span>${b.kind === "virtual" ? `<span class="pill">VIRTUAL</span>` : ""}</div>
         <div class="bet-meta">#${b.id.slice(-8).toUpperCase()} · ${dateStr(b.created_at)} · paid from ${b.pay_from}</div></div>
         <div style="text-align:right"><div class="tiny dim">${b.selections_count} matches</div>${liveCount ? `<span class="pill live"><span class="dot"></span>${liveCount} live</span>` : ""}</div>
       </div>
@@ -881,8 +922,10 @@ function renderBets(list) {
       </div>`).join("")}</div>
       ${b.result_note ? `<div class="tiny dim" style="margin-top:8px">${esc(b.result_note)}</div>` : ""}
       <div class="row" style="gap:7px;margin-top:10px">
-        <a class="btn sm ${b.status === "ACTIVE" ? "" : "ghost"}" href="#/watch?bet=${b.id}">${b.status === "ACTIVE" ? "Watch Live" : "Match centre"}</a>
-        ${b.status === "ACTIVE" ? `<span class="tiny dim" style="margin-left:auto">Settles automatically at full time</span>` : ""}
+        ${b.kind === "virtual"
+          ? `<a class="btn sm ghost" href="#/virtual">Open Virtual</a><span class="tiny dim" style="margin-left:auto">Virtual rounds settle every 3 minutes</span>`
+          : `<a class="btn sm ${b.status === "ACTIVE" ? "" : "ghost"}" href="#/watch?bet=${b.id}">${b.status === "ACTIVE" ? "Watch Live" : "Match centre"}</a>
+             ${b.status === "ACTIVE" ? `<span class="tiny dim" style="margin-left:auto">Settles automatically at full time</span>` : ""}`}
       </div>
     </div>`;
   }).join("");
@@ -928,31 +971,42 @@ function renderWalletPanel(deposits, withdrawals, tx) {
   const root = $("#w-panel");
   if (walletTab === "deposit") {
     const cfg = S.config || {};
+    const methods = (cfg.deposit_methods || []).filter((m) => m.address);
+    const fallback = cfg.deposit_address ? [{ id: "", name: cfg.deposit_network || "Crypto", network: cfg.deposit_network || "Crypto", address: cfg.deposit_address, details: "" }] : [];
+    const list = methods.length ? methods : fallback;
     const pending = (deposits.deposits || []).filter((d) => d.status === "PENDING");
+    const first = list[0];
     root.innerHTML = `<div class="card">
-      <div class="row between"><b>Fund your deposit balance</b><span class="pill">${esc(cfg.deposit_network || "Crypto")}</span></div>
-      <p class="small muted" style="margin:7px 0 12px">Send crypto to the address below, then submit the transaction hash. Your deposit balance is the only balance you can bet from — it can never be withdrawn.</p>
-      ${cfg.deposit_address ? `<div class="label">Deposit address</div><div class="addr" id="dep-addr">${esc(cfg.deposit_address)}</div>
-      <button class="btn ghost sm" style="margin-top:7px" id="copy-addr">${icon("copy")} Copy address</button>` : `<div class="notice">The deposit address has not been configured by the admin yet. Please contact support.</div>`}
+      <div class="row between"><b>Fund your deposit balance</b><span class="pill">${list.length} method${list.length === 1 ? "" : "s"}</span></div>
+      <p class="small muted" style="margin:7px 0 12px">Send crypto using one of the payment methods below, then submit the transaction hash. Your deposit balance is the only balance you can bet from — it can never be withdrawn.</p>
+      ${first ? `
+      <div class="field"><label class="label">Payment method</label><select class="input" id="dep-method">${list.map((m) => `<option value="${esc(m.id)}" data-address="${esc(m.address)}" data-details="${esc(m.details || "")}">${esc(m.name)} · ${esc(m.network)}</option>`).join("")}</select></div>
+      <div class="label">Deposit address</div><div class="addr" id="dep-addr">${esc(first.address)}</div>
+      <div class="tiny dim" id="dep-details" style="margin-top:5px">${esc(first.details || "")}</div>
+      <button class="btn ghost sm" style="margin-top:7px" id="copy-addr">${icon("copy")} Copy address</button>` : `<div class="notice">No deposit payment method is configured yet. Please contact support.</div>`}
       <div class="divider"></div>
       <div id="dep-err"></div>
       <form id="dep-form">
         <div class="field"><label class="label">Amount sent (USD)</label><input class="input" name="amount" type="number" step="0.01" min="${(cfg.min_deposit || 1000) / 100}" placeholder="${money(cfg.min_deposit || 1000)} minimum" required /></div>
-        <div class="field"><label class="label">Network</label><select class="input" name="network">${(cfg.withdrawal_networks || []).map((n) => `<option ${n === cfg.deposit_network ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
         <div class="field"><label class="label">Transaction hash / reference</label><input class="input" name="tx_hash" placeholder="Paste the blockchain transaction hash" required /></div>
-        <button class="btn block" ${cfg.deposit_address ? "" : "disabled"}>Submit deposit</button>
+        <button class="btn block" ${first ? "" : "disabled"}>Submit deposit</button>
       </form>
       <div class="hint">Minimum deposit ${money(cfg.min_deposit || 1000)}. Deposits are credited after admin confirmation.</div>
     </div>
     ${pending.length ? `<div class="section-title"><h2>Pending deposits</h2></div>${pending.map((d) => `<div class="card tight"><div class="row between"><div><b class="small">${money(d.amount)}</b><div class="tiny dim">${esc(d.network || "")} · ${dateStr(d.created_at)}</div></div><span class="pill pending">PENDING</span></div></div>`).join("")}` : ""}`;
-    $("#copy-addr")?.addEventListener("click", () => copyText(cfg.deposit_address));
+    $("#copy-addr")?.addEventListener("click", () => copyText($("#dep-addr").textContent));
+    $("#dep-method")?.addEventListener("change", (e) => {
+      const o = e.target.selectedOptions[0];
+      $("#dep-addr").textContent = o.dataset.address || "";
+      $("#dep-details").textContent = o.dataset.details || "";
+    });
     $("#dep-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const f = new FormData(e.target);
       const btn = e.target.querySelector("button[type=submit]") || e.target.querySelector("button");
       btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Submitting…';
       try {
-        const d = await api("/wallet/deposit", { method: "POST", body: { amount: Math.round(Number(f.get("amount")) * 100), network: f.get("network"), tx_hash: f.get("tx_hash") } });
+        const d = await api("/wallet/deposit", { method: "POST", body: { amount: Math.round(Number(f.get("amount")) * 100), method_id: $("#dep-method")?.value || undefined, tx_hash: f.get("tx_hash") } });
         toast(d.message); renderWallet();
       } catch (ex) {
         btn.disabled = false; btn.textContent = "Submit deposit";
@@ -966,22 +1020,26 @@ function renderWalletPanel(deposits, withdrawals, tx) {
       <div class="notice" style="margin:9px 0 12px">Only your <b>withdrawal balance</b> can be withdrawn. Your deposit balance is for betting only and can never be withdrawn or transferred.</div>
       ${u.withdrawal_address ? `<div class="card tight" style="margin-bottom:12px"><div class="tiny dim">Saved method</div><div class="row between" style="margin-top:3px"><b class="small">${esc(u.withdrawal_network)}</b><a class="tiny green" href="#/profile">Edit</a></div><div class="addr" style="margin-top:6px">${esc(u.withdrawal_address)}</div></div>`
       : `<div class="notice" style="margin-bottom:12px">Add your crypto withdrawal method in Profile before withdrawing. <a class="green b" href="#/profile">Add now →</a></div>`}
+      ${u.has_withdrawal_pin ? "" : `<div class="notice" style="margin-bottom:12px">Set your withdrawal PIN in Profile before withdrawing. <a class="green b" href="#/profile">Set PIN →</a></div>`}
       <div id="wd-err"></div>
       <form id="wd-form">
         <div class="field"><label class="label">Amount (USD)</label><input class="input" name="amount" type="number" step="0.01" min="${(S.config?.min_withdrawal || 1000) / 100}" placeholder="${money(S.config?.min_withdrawal || 1000)} minimum" required /></div>
+        <div class="field"><label class="label">Withdrawal PIN</label><input class="input pin-input" name="pin" inputmode="numeric" maxlength="6" placeholder="••••" required /></div>
         <div class="field"><label class="label">Send to</label><input class="input" value="${esc(u.withdrawal_network || "No method saved")} · ${esc((u.withdrawal_address || "").slice(0, 14))}${u.withdrawal_address ? "…" : ""}" disabled /></div>
-        <button class="btn block" ${u.withdrawal_address ? "" : "disabled"}>Request withdrawal</button>
+        <button class="btn block" ${u.withdrawal_address && u.has_withdrawal_pin ? "" : "disabled"}>Request withdrawal</button>
       </form>
       <div class="hint">Minimum withdrawal ${money(S.config?.min_withdrawal || 1000)}. Requests are reviewed by an admin; approved payouts are marked Paid.</div>
     </div>
     ${pending.length ? `<div class="section-title"><h2>Pending withdrawals</h2></div>${pending.map((w) => `<div class="card tight"><div class="row between"><div><b class="small">${money(w.amount)}</b><div class="tiny dim">${esc(w.network)} · ${dateStr(w.created_at)}</div></div><span class="pill pending">PENDING</span></div></div>`).join("")}` : ""}`;
     $("#wd-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const amount = Math.round(Number(new FormData(e.target).get("amount")) * 100);
+      const fd = new FormData(e.target);
+      const amount = Math.round(Number(fd.get("amount")) * 100);
+      const pin = String(fd.get("pin") || "");
       const btn = e.target.querySelector("button");
       btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Requesting…';
       try {
-        const d = await api("/wallet/withdraw", { method: "POST", body: { amount } });
+        const d = await api("/wallet/withdraw", { method: "POST", body: { amount, pin } });
         toast(d.message); renderWallet();
       } catch (ex) {
         btn.disabled = false; btn.textContent = "Request withdrawal";
@@ -1078,6 +1136,25 @@ function chatBubble(m) {
   </div>`;
 }
 
+function compressAvatar(file) {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith("image/")) return reject(new Error("Choose an image file"));
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const max = 320;
+      let w = img.width, h = img.height;
+      if (w > max || h > max) { const sc = Math.min(max / w, max / h); w = Math.round(w * sc); h = Math.round(h * sc); }
+      const c = document.createElement("canvas"); c.width = w; c.height = h;
+      c.getContext("2d").drawImage(img, 0, 0, w, h);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL("image/jpeg", 0.78));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Could not read that image")); };
+    img.src = url;
+  });
+}
+
 function compressImage(file) {
   return new Promise((resolve, reject) => {
     if (!file.type.startsWith("image/")) return reject(new Error("Choose an image file"));
@@ -1105,7 +1182,8 @@ async function renderProfile() {
   const u = S.user;
   mount(`
     <div class="card glow" style="display:flex;gap:12px;align-items:center">
-      <div class="tx-ico" style="width:48px;height:48px;border-radius:50%;font-size:17px;font-weight:900;color:var(--green);background:#10301f">${initials(u.name)}</div>
+      <div class="avatar-edit"><div class="avatar lg">${u.avatar_url ? `<img src="${esc(u.avatar_url)}" alt="avatar" />` : initials(u.name)}</div><span class="cam" id="avatar-btn">✎</span></div>
+      <input type="file" id="avatar-file" accept="image/*" class="hidden" />
       <div style="flex:1;min-width:0"><b style="font-size:16px">${esc(u.name)}</b><div class="small muted" style="overflow:hidden;text-overflow:ellipsis">${esc(u.email)}</div>
       <div class="tiny dim">${esc(u.country)} · joined ${dateStr(u.created_at)}</div></div>
       ${u.role === "admin" ? `<a class="btn xs" href="#/admin">Admin</a>` : ""}
@@ -1132,6 +1210,31 @@ async function renderProfile() {
         <button class="btn block sm">Save withdrawal method</button>
       </form>
       <div class="hint">Used for all withdrawals. You can edit it any time; always double-check the network and address.</div>
+    </div>
+
+    <div class="section-title"><h2>Withdrawal PIN</h2><span class="tiny dim">${u.has_withdrawal_pin ? "Set" : "Not set"}</span></div>
+    <div class="card">
+      <div id="pin-msg"></div>
+      <form id="pin-form">
+        <div class="field"><label class="label">Account password</label><input class="input" type="password" name="password" required /></div>
+        <div class="field"><label class="label">${u.has_withdrawal_pin ? "New 4–6 digit PIN" : "Create 4–6 digit PIN"}</label><input class="input pin-input" name="pin" inputmode="numeric" maxlength="6" pattern="[0-9]{4,6}" required /></div>
+        <button class="btn block sm">${u.has_withdrawal_pin ? "Change withdrawal PIN" : "Set withdrawal PIN"}</button>
+      </form>
+      <div class="hint">Required for every withdrawal. Never share this PIN.</div>
+    </div>
+
+    <div class="section-title"><h2>Reset password with a code</h2></div>
+    <div class="card">
+      <div id="rp-msg"></div>
+      <div class="row" style="gap:7px;margin-bottom:10px">
+        <select class="input" id="rp-method"><option value="email">Send code to email</option><option value="telegram">Send code to Telegram</option></select>
+        <button class="btn sm ghost" id="rp-send">Send code</button>
+      </div>
+      <form id="rp-form">
+        <div class="field"><label class="label">6-digit code</label><input class="input" name="code" inputmode="numeric" maxlength="6" required /></div>
+        <div class="field"><label class="label">New password</label><input class="input" type="password" name="password" minlength="6" required /></div>
+        <button class="btn block sm">Reset password</button>
+      </form>
     </div>
 
     <div class="section-title"><h2>Notifications</h2></div>
@@ -1164,6 +1267,41 @@ async function renderProfile() {
     <div class="tiny dim" style="text-align:center;margin-top:14px">GoalCron v1.0 · Bet On Every Goal, Live.</div>
   `, "profile");
   $("#copy-ref").addEventListener("click", () => copyText(u.referral_code));
+  $("#avatar-btn").addEventListener("click", () => $("#avatar-file").click());
+  $("#avatar-file").addEventListener("change", async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      const img = await compressAvatar(f);
+      const d = await api("/profile/avatar", { method: "POST", body: { image: img } });
+      S.user = d.user; toast("Profile picture updated"); renderProfile();
+    } catch (ex) { toast(ex.message, "error"); }
+    e.target.value = "";
+  });
+  $("#pin-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      const d = await api("/profile/withdrawal-pin", { method: "POST", body: { password: f.get("password"), pin: f.get("pin") } });
+      $("#pin-msg").innerHTML = `<div class="okbox" style="margin-bottom:9px">${esc(d.message)}</div>`;
+      await refreshMe();
+    } catch (ex) { $("#pin-msg").innerHTML = `<div class="err" style="margin-bottom:9px">${esc(ex.message)}</div>`; }
+  });
+  $("#rp-send").addEventListener("click", async () => {
+    try {
+      const d = await api("/profile/password-code", { method: "POST", body: { method: $("#rp-method").value } });
+      $("#rp-msg").innerHTML = `<div class="okbox" style="margin-bottom:9px">${esc(d.message)}</div>`;
+    } catch (ex) { $("#rp-msg").innerHTML = `<div class="err" style="margin-bottom:9px">${esc(ex.message)}</div>`; }
+  });
+  $("#rp-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    try {
+      const d = await api("/profile/reset-password-code", { method: "POST", body: { code: f.get("code"), password: f.get("password") } });
+      $("#rp-msg").innerHTML = `<div class="okbox" style="margin-bottom:9px">${esc(d.message)}</div>`;
+      e.target.reset();
+    } catch (ex) { $("#rp-msg").innerHTML = `<div class="err" style="margin-bottom:9px">${esc(ex.message)}</div>`; }
+  });
   $("#logout-btn").addEventListener("click", () => logout());
   $("#push-enable").addEventListener("click", () => enablePush(true));
   $("#push-test").addEventListener("click", async () => {
@@ -1296,8 +1434,11 @@ const ADMIN_TABS = [
   ["bets", "Bets", "ticket"],
   ["deposits", "Deposits", "deposit"],
   ["withdrawals", "Withdrawals", "withdraw"],
+  ["virtual", "Virtual", "ball"],
+  ["payments", "Payments", "wallet"],
   ["support", "Support", "chat"],
   ["announcements", "Announcements", "megaphone"],
+  ["analytics", "Analytics", "health"],
   ["settings", "Settings", "settings"],
   ["api", "API Health", "health"],
 ];
@@ -1329,8 +1470,10 @@ function renderAdminShell(tab = "overview") {
     return;
   }
   if (!ADMIN_TABS.some((t) => t[0] === tab)) tab = "overview";
+  S.admin = S.admin || {};
+  S.admin.tab = tab;
   adminShell("", tab);
-  const map = { overview: adminOverview, users: adminUsers, plans: adminPlans, bets: adminBets, deposits: adminDeposits, withdrawals: adminWithdrawals, support: adminSupport, announcements: adminAnnouncements, settings: adminSettings, api: adminApi };
+  const map = { overview: adminOverview, users: adminUsers, plans: adminPlans, bets: adminBets, deposits: adminDeposits, withdrawals: adminWithdrawals, virtual: adminVirtual, payments: adminPayments, support: adminSupport, announcements: adminAnnouncements, analytics: adminAnalytics, settings: adminSettings, api: adminApi };
   map[tab]();
 }
 
@@ -1454,8 +1597,12 @@ async function openUserModal(id) {
       <div class="divider"></div>
       <div class="row" style="gap:6px;flex-wrap:wrap">
         <button class="btn xs ${u.is_blocked ? "" : "danger"}" id="um-block">${u.is_blocked ? "Unblock" : "Block user"}</button>
-        <button class="btn xs ghost" id="um-msg">Send message</button>
+        <button class="btn xs ghost" id="um-msg">In-app message</button>
         <button class="btn xs ghost" id="um-email">Send email</button>
+        <button class="btn xs ghost" id="um-tg">Send Telegram</button>
+        <button class="btn xs ghost" id="um-avatar">Set photo</button>
+        <button class="btn xs ghost" id="um-resetpin">Reset PIN</button>
+        <input type="file" id="um-avatar-file" accept="image/*" class="hidden" />
         ${u.is_verified ? "" : `<button class="btn xs ghost" id="um-verify">Verify</button>`}
         <button class="btn xs ghost" id="um-adjust">Adjust balance</button>
       </div>
@@ -1472,21 +1619,38 @@ async function openUserModal(id) {
     $("#um-verify")?.addEventListener("click", async () => { await api(`/admin/users/${id}/verify`, { method: "POST" }); toast("User verified"); $("#modal-root").innerHTML = ""; adminUsers(); });
     $("#um-msg").addEventListener("click", () => adminMessageModal(id, "inapp"));
     $("#um-email").addEventListener("click", () => adminMessageModal(id, "email"));
+    $("#um-tg").addEventListener("click", () => adminMessageModal(id, "telegram"));
+    $("#um-avatar").addEventListener("click", () => $("#um-avatar-file").click());
+    $("#um-avatar-file").addEventListener("change", async (e) => {
+      const f = e.target.files?.[0]; if (!f) return;
+      try {
+        const img = await compressAvatar(f);
+        await api(`/admin/users/${id}/avatar`, { method: "POST", body: { image: img } });
+        toast("Profile photo updated");
+      } catch (ex) { toast(ex.message, "error"); }
+      e.target.value = "";
+    });
+    $("#um-resetpin").addEventListener("click", async () => {
+      if (!confirm("Reset this user's withdrawal PIN?")) return;
+      try { await api(`/admin/users/${id}/reset-pin`, { method: "POST" }); toast("Withdrawal PIN reset"); } catch (e) { toast(e.message, "error"); }
+    });
     $("#um-adjust").addEventListener("click", () => adminAdjustModal(id));
   } catch (e) { toast(e.message, "error"); }
 }
 
 function adminMessageModal(id, type) {
-  modal(`<div class="modal-head"><h3>${type === "email" ? "Send email" : "Send in-app message"}</h3><button data-close>${icon("x")}</button></div>
+  const label = type === "email" ? "Send email" : type === "telegram" ? "Send Telegram" : "Send in-app message";
+  modal(`<div class="modal-head"><h3>${label}</h3><button data-close>${icon("x")}</button></div>
     ${type === "email" ? `<div class="field"><label class="label">Subject</label><input class="input" id="am-subject" value="Message from GoalCron" /></div>` : ""}
     <div class="field"><label class="label">Message</label><textarea class="input" id="am-body" rows="5" placeholder="Write your message…"></textarea></div>
-    <button class="btn block" id="am-send">Send ${type === "email" ? "email" : "message"}</button>`);
+    ${type === "telegram" ? `<div class="hint" style="margin-bottom:9px">Delivered to the user's linked Telegram chat.</div>` : ""}
+    <button class="btn block" id="am-send">${label}</button>`);
   $("#am-send").addEventListener("click", async () => {
     const body = $("#am-body").value.trim();
     if (!body) return toast("Write a message first", "error");
     try {
-      await api(`/admin/users/${id}/message`, { method: "POST", body: { type, message: body, subject: $("#am-subject")?.value } });
-      toast("Sent successfully"); $("#modal-root").innerHTML = "";
+      const r = await api(`/admin/users/${id}/message`, { method: "POST", body: { type, message: body, subject: $("#am-subject")?.value } });
+      toast(r.message || "Sent successfully"); $("#modal-root").innerHTML = "";
     } catch (e) { toast(e.message, "error"); }
   });
 }
@@ -1832,6 +1996,433 @@ async function adminApi() {
         </tbody></table></div>
       </div>`;
     wireKeyButtons();
+  } catch (e) { $("#admin-content").innerHTML = `<div class="card"><div class="err">${esc(e.message)}</div></div>`; }
+}
+
+
+/* ------------------------------- VIRTUAL GAME ------------------------------- */
+
+function vState() {
+  if (!S.virtual) {
+    S.virtual = { planId: null, selections: {}, page: 1, matches: [], filters: { league: "", team: "", search: "", sort: "kickoff" }, teams: [], leagues: [], loading: false, total: 0, hasMore: false, live: 0 };
+  }
+  return S.virtual;
+}
+const vlogo = (t) => `<span class="vlogo" style="background:${esc(t.color || "#12d97c")}">${esc(t.short || "VC")}</span>`;
+
+async function renderVirtual() {
+  await ensurePlans();
+  const st = vState();
+  let leagues = [], teams = [];
+  try {
+    [leagues, teams] = await Promise.all([api("/virtual/leagues"), api("/virtual/teams")]);
+  } catch (e) { toast(e.message, "error"); }
+  st.leagues = leagues.leagues || [];
+  st.teams = teams.teams || [];
+
+  mount(`
+    <div class="row between" style="margin-bottom:10px">
+      <div><h2 style="margin:0;font-size:19px">Virtual Football</h2><div class="tiny dim">310 teams · 4 leagues · new round every 3 minutes</div></div>
+      <span class="pill ${st.live ? "live" : ""}" id="v-live-pill">${st.live ? '<span class="dot"></span>' : ""}${st.live} LIVE</span>
+    </div>
+    <div class="card tight glow">
+      <div class="label" style="margin-bottom:6px">Choose a plan</div>
+      <div class="plan-pick" id="v-plans">
+        ${S.plans.map((p) => `<button data-vplan="${p.id}" class="${st.planId === p.id ? "active" : ""}"><b>${esc(p.name)}</b><span>${p.rate_percent}% · min ${p.min_matches}</span></button>`).join("")}
+      </div>
+      <div class="row" style="gap:7px;margin-top:8px">
+        <div style="position:relative;flex:1"><input class="input" id="v-search" placeholder="Search team…" style="padding-left:32px" value="${esc(st.filters.search)}" /><span style="position:absolute;left:10px;top:11px;color:var(--dim);width:15px">${icon("search")}</span></div>
+        <select class="input" id="v-sort" style="width:118px"><option value="kickoff" ${st.filters.sort === "kickoff" ? "selected" : ""}>By kickoff</option><option value="live" ${st.filters.sort === "live" ? "selected" : ""}>Live first</option></select>
+      </div>
+      <div class="row" style="gap:7px;margin-top:7px">
+        <select class="input" id="v-league"><option value="">All leagues</option>${st.leagues.map((l) => `<option value="${l.id}" ${st.filters.league === l.id ? "selected" : ""}>${esc(l.name)} (${l.teams})</option>`).join("")}</select>
+        <select class="input" id="v-team"><option value="">All teams</option>${st.teams.map((t) => `<option value="${t.id}" data-league="${t.league_id}" ${st.filters.team === t.id ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select>
+      </div>
+    </div>
+    <div class="row between" style="margin:10px 0 8px"><span class="tiny muted" id="v-count">Loading virtual fixtures…</span><button class="btn xs ghost" id="v-refresh">${icon("refresh")}</button></div>
+    <div id="v-notice"></div>
+    <div id="v-list"><div class="card"><div class="skel" style="height:60px"></div></div></div>
+    <div style="text-align:center;margin:12px 0"><button class="btn ghost sm ${st.hasMore ? "" : "hidden"}" id="v-more">Load more</button></div>
+    <div style="height:132px"></div>
+    <div id="vbar-root"></div>
+  `, "matches");
+
+  st.planId = st.planId && findPlan(st.planId) ? st.planId : null;
+  renderVirtualBar();
+  await vLoad(true);
+
+  $$("#v-plans [data-vplan]").forEach((b) => b.addEventListener("click", () => {
+    st.planId = b.dataset.vplan;
+    $$("#v-plans [data-vplan]").forEach((x) => x.classList.toggle("active", x.dataset.vplan === st.planId));
+    renderVirtualMatches(); renderVirtualBar();
+  }));
+  $("#v-search").addEventListener("input", debounce((e) => { st.filters.search = e.target.value; vLoad(true); }, 350));
+  $("#v-sort").addEventListener("change", (e) => { st.filters.sort = e.target.value; vLoad(true); });
+  $("#v-league").addEventListener("change", (e) => {
+    st.filters.league = e.target.value;
+    st.filters.team = "";
+    $$("#v-team option").forEach((o) => {
+      if (!o.value) return;
+      o.hidden = !!st.filters.league && o.dataset.league !== st.filters.league;
+    });
+    $("#v-team").value = "";
+    vLoad(true);
+  });
+  $("#v-team").addEventListener("change", (e) => { st.filters.team = e.target.value; vLoad(true); });
+  $("#v-refresh").addEventListener("click", () => vLoad(true));
+  $("#v-more")?.addEventListener("click", () => { st.page++; vLoad(false); });
+  document.addEventListener("click", vPickHandler);
+  timer(() => vLoad(false, true), 15000);
+}
+
+async function vLoad(reset, silent) {
+  const st = vState();
+  if (st.loading) return;
+  st.loading = true;
+  if (reset) { st.page = 1; st.matches = []; }
+  try {
+    const d = await api("/virtual/matches?" + qs({ ...st.filters, page: st.page, limit: 20 }));
+    st.matches = reset ? d.matches : [...st.matches, ...d.matches];
+    st.total = d.total || 0;
+    st.hasMore = !!d.has_more;
+    st.live = d.live_count || 0;
+    if (!silent) renderVirtualMatches();
+    else { const c = $("#v-count"); if (c) c.textContent = `${st.total} virtual matches · ${st.live} live now`; }
+    const pill = $("#v-live-pill");
+    if (pill) pill.innerHTML = `${st.live ? '<span class="dot"></span>' : ""}${st.live} LIVE`;
+    const count = $("#v-count");
+    if (count) count.textContent = `${st.total} virtual matches · ${st.live} live now`;
+    const more = $("#v-more");
+    if (more) more.classList.toggle("hidden", !st.hasMore);
+    $("#v-notice").innerHTML = st.live ? "" : "";
+  } catch (e) {
+    if (!silent) $("#v-list").innerHTML = `<div class="card"><div class="err">${esc(e.message)}</div></div>`;
+  } finally {
+    st.loading = false;
+  }
+}
+
+function renderVirtualMatches() {
+  const st = vState();
+  const root = $("#v-list");
+  if (!root) return;
+  if (!st.matches.length) {
+    root.innerHTML = `<div class="card empty"><div class="ico">🎮</div><b>No virtual fixtures</b><div class="small">A new round starts every 3 minutes.</div></div>`;
+    return;
+  }
+  const groups = new Map();
+  for (const m of st.matches) {
+    if (!groups.has(m.league_id)) groups.set(m.league_id, { league: m.league, matches: [] });
+    groups.get(m.league_id).matches.push(m);
+  }
+  const plan = st.planId ? findPlan(st.planId) : null;
+  root.innerHTML = [...groups.values()].map((g) => `
+    <div class="league-block">
+      <div class="league-head"><div class="flag">V</div><b>${esc(g.league)}</b><span>${g.matches.length} fixtures</span></div>
+      ${g.matches.map((m) => vMatchCard(m, plan)).join("")}
+    </div>`).join("");
+}
+
+function vMatchCard(m, plan) {
+  const st = vState();
+  const sel = st.selections[m.id];
+  const live = m.live;
+  const showScore = live || m.finished;
+  const badge = m.finished ? `<span class="pill">FT</span>` : live ? `<span class="pill live"><span class="dot"></span>${m.minute}'</span>` : `<span class="pill">${timeStr(m.kickoff)}</span>`;
+  return `<div class="match vmatch" data-vmid="${m.id}">
+    <div class="match-top"><span class="match-time">ROUND ${m.round_no} · ${dateStr(m.kickoff)}</span>${badge}</div>
+    <div class="teams">
+      <div>
+        <div class="team">${vlogo({ short: m.home.short, color: m.home.color })}<span class="tn">${esc(m.home.name)}</span></div>
+        <div class="team">${vlogo({ short: m.away.short, color: m.away.color })}<span class="tn">${esc(m.away.name)}</span></div>
+      </div>
+      <div style="text-align:right">
+        ${showScore ? `<div class="vscore">${m.home_goals}<span class="dim">:</span>${m.away_goals}</div>${live ? `<div class="vstatus">${m.minute}'</div>` : ""}` : `<div class="tiny dim">${timeStr(m.kickoff)}</div>`}
+      </div>
+    </div>
+    ${plan ? (m.betting ? `<div class="pred-row">
+      <button class="pred win ${sel?.prediction === "WIN" ? "sel" : ""}" data-vpick="WIN" data-vid="${m.id}" data-vhome="${esc(m.home.name.split(" ").slice(1).join(" "))}">${esc(m.home.name.replace("Virtual ", "").split(" ")[0])} WIN</button>
+      <button class="pred loss ${sel?.prediction === "LOSS" ? "sel" : ""}" data-vpick="LOSS" data-vid="${m.id}" data-vhome="${esc(m.home.name.split(" ").slice(1).join(" "))}">${esc(m.home.name.replace("Virtual ", "").split(" ")[0])} LOSS</button>
+    </div>` : `<div class="tiny dim" style="margin-top:8px">${m.finished ? "Finished" : "Live betting closed for this fixture"}</div>`) : `<div class="tiny dim" style="margin-top:8px">Select a plan above to bet on this fixture.</div>`}
+  </div>`;
+}
+
+function vPickHandler(e) {
+  const btn = e.target.closest("[data-vpick]");
+  if (!btn || btn.disabled) return;
+  const st = vState();
+  if (!st.planId) { toast("Select a plan first.", "warn"); return; }
+  const id = btn.dataset.vid;
+  const m = st.matches.find((x) => x.id === id);
+  const plan = findPlan(st.planId);
+  if (!m || !plan) return;
+  const cur = st.selections[id];
+  if (cur && cur.prediction === btn.dataset.vpick) delete st.selections[id];
+  else {
+    const n = Object.keys(st.selections).length;
+    if (!cur && plan.max_matches < 999 && n >= plan.max_matches) { toast(`This plan allows maximum ${plan.max_matches} matches.`, "error"); return; }
+    st.selections[id] = { match: m, prediction: btn.dataset.vpick };
+  }
+  document.querySelectorAll(`.vmatch[data-vmid="${id}"] .pred`).forEach((b) => {
+    b.classList.toggle("sel", !!st.selections[id] && b.dataset.vpick === st.selections[id].prediction);
+  });
+  renderVirtualBar();
+}
+
+function renderVirtualBar() {
+  const root = $("#vbar-root");
+  if (!root) return;
+  const st = vState();
+  const plan = st.planId ? findPlan(st.planId) : null;
+  if (!plan) { root.innerHTML = ""; return; }
+  const n = Object.keys(st.selections).length;
+  const max = plan.max_matches >= 999 ? Infinity : plan.max_matches;
+  const ok = n >= plan.min_matches && n <= max;
+  root.innerHTML = `<div class="vbar"><div class="vbar-inner">
+    <div style="flex:1;min-width:0"><div class="row" style="gap:5px"><b style="font-size:12px">${esc(plan.name)}</b><span class="pill">${plan.rate_percent}%/match</span></div>
+    <div class="tiny dim">${n} selected · min ${plan.min_matches}${max !== Infinity ? " · max " + max : ""}</div></div>
+    <button class="btn sm" id="v-review" ${ok ? "" : "disabled"}>${ok ? "Review bet" : `Need ${Math.max(0, plan.min_matches - n)} more`}</button>
+  </div></div>`;
+  $("#v-review")?.addEventListener("click", openVirtualPlaceModal);
+}
+
+function openVirtualPlaceModal() {
+  const st = vState();
+  const plan = findPlan(st.planId);
+  const sels = Object.values(st.selections);
+  if (!plan || sels.length < plan.min_matches) return;
+  const dep = S.user.deposit_balance, wd = S.user.withdrawal_balance;
+  modal(`<div class="modal-head"><h3>Place ${esc(plan.name)} · Virtual</h3><button data-close>${icon("x")}</button></div>
+    <div class="card tight" style="margin-bottom:10px">
+      <div class="row between small"><span class="muted">Selections</span><b>${sels.length} virtual matches</b></div>
+      <div class="row between small" style="margin-top:5px"><span class="muted">Rate</span><b class="green">${plan.rate_percent}% per match</b></div>
+    </div>
+    <div style="max-height:150px;overflow:auto;margin-bottom:10px">${sels.map((s) => `<div class="sel-row"><span class="pill ${s.prediction === "WIN" ? "won" : "lost"}">${s.prediction}</span><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.match.home.name)} v ${esc(s.match.away.name)}</span></div>`).join("")}</div>
+    <div class="field"><label class="label">Capital (stake)</label><input class="input" id="v-cap" type="number" min="1" step="0.01" placeholder="0.00" inputmode="decimal" /></div>
+    <div class="field"><label class="label">Pay from</label>
+      <div class="methods">
+        <button class="method active" data-vpay="deposit"><b>Deposit</b><span>${money(dep)}</span></button>
+        <button class="method" data-vpay="withdrawal"><b>Withdrawal</b><span>${money(wd)}</span></button>
+      </div><input type="hidden" id="v-payfrom" value="deposit" /></div>
+    <div class="card tight" style="margin-bottom:10px">
+      <div class="row between small"><span class="muted">Expected profit</span><b class="green" id="v-profit">$0.00</b></div>
+      <div class="row between small" style="margin-top:5px"><span class="muted">Expected payout</span><b id="v-payout">$0.00</b></div>
+    </div>
+    <div id="v-err"></div>
+    <button class="btn block" id="v-place">Place virtual bet</button>`);
+  const upd = () => {
+    const c = Math.round(Number($("#v-cap").value || 0) * 100);
+    const profit = Math.round(c * plan.rate_percent / 100) * sels.length;
+    $("#v-profit").textContent = money(profit);
+    $("#v-payout").textContent = money(c + profit);
+  };
+  $("#v-cap").addEventListener("input", upd);
+  $$("[data-vpay]").forEach((b) => b.addEventListener("click", () => {
+    $$("[data-vpay]").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active"); $("#v-payfrom").value = b.dataset.vpay;
+  }));
+  $("#v-place").addEventListener("click", async () => {
+    const capital = Math.round(Number($("#v-cap").value || 0) * 100);
+    const pay_from = $("#v-payfrom").value;
+    const err = (m) => { $("#v-err").innerHTML = `<div class="err" style="margin-bottom:8px">${esc(m)}</div>`; };
+    if (!capital || capital < 100) return err("Minimum stake is $1.00.");
+    const avail = pay_from === "deposit" ? S.user.deposit_balance : S.user.withdrawal_balance;
+    if (capital > avail) return err(`Insufficient ${pay_from} balance (${money(avail)}).`);
+    const btn = $("#v-place"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Placing…';
+    try {
+      const d = await api("/virtual/bets/place", {
+        method: "POST",
+        body: { plan_id: plan.id, capital, pay_from, selections: sels.map((s) => ({ match_id: s.match.id, prediction: s.prediction })) },
+      });
+      st.selections = {};
+      $("#modal-root").innerHTML = "";
+      await refreshMe();
+      toast(`Virtual bet placed · potential payout ${money(d.bet.expected_payout)}`);
+      renderVirtualBar();
+      await vLoad(true);
+    } catch (e) {
+      btn.disabled = false; btn.textContent = "Place virtual bet"; err(e.message);
+    }
+  });
+}
+
+
+/* ------------------------------- ADMIN: PAYMENTS / VIRTUAL / ANALYTICS ------------------------------- */
+
+async function adminPayments() {
+  try {
+    const d = await api("/admin/payment-methods");
+    if (S.admin?.tab !== "payments") return;
+    const methods = d.methods || [];
+    const section = (kind, title, hint) => {
+      const list = methods.filter((m) => m.kind === kind);
+      return `<div class="card" style="margin-bottom:13px">
+        <div class="row between"><div><b>${title}</b><div class="tiny dim">${hint}</div></div><button class="btn sm" data-add-pm="${kind}">${icon("plus")} Add method</button></div>
+        <div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Name</th><th>Network</th><th>Address / details</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+          ${list.map((m) => `<tr>
+            <td><b>${esc(m.name)}</b></td><td>${esc(m.network)}</td>
+            <td class="tiny" style="max-width:260px;word-break:break-all">${esc(m.address || "")}${m.details ? `<div class="dim">${esc(m.details)}</div>` : ""}</td>
+            <td><span class="pill ${m.active ? "won" : "lost"}">${m.active ? "Active" : "Off"}</span></td>
+            <td><button class="btn xs ghost" data-edit-pm="${m.id}">Edit</button> <button class="btn xs ghost" data-toggle-pm="${m.id}" data-active="${m.active}">${m.active ? "Disable" : "Enable"}</button> <button class="btn xs danger" data-del-pm="${m.id}">Delete</button></td>
+          </tr>`).join("") || `<tr><td colspan="5" class="dim">No ${kind} methods yet.</td></tr>`}
+        </tbody></table></div>
+      </div>`;
+    };
+    $("#admin-content").innerHTML = section("deposit", "Deposit payment methods", "Crypto addresses shown to users on the Wallet page") + section("withdraw", "Withdrawal networks", "Networks users can select for crypto withdrawals");
+    $$("[data-add-pm]").forEach((b) => b.addEventListener("click", () => paymentMethodModal(null, b.dataset.addPm)));
+    $$("[data-edit-pm]").forEach((b) => b.addEventListener("click", () => paymentMethodModal(methods.find((m) => m.id === b.dataset.editPm), null)));
+    $$("[data-toggle-pm]").forEach((b) => b.addEventListener("click", async () => {
+      await api("/admin/payment-methods/" + b.dataset.togglePm, { method: "PATCH", body: { active: b.dataset.active !== "1" } });
+      toast("Payment method updated"); adminPayments();
+    }));
+    $$("[data-del-pm]").forEach((b) => b.addEventListener("click", async () => {
+      if (!confirm("Delete this payment method? Users will no longer see it.")) return;
+      await api("/admin/payment-methods/" + b.dataset.delPm, { method: "DELETE" });
+      toast("Deleted"); adminPayments();
+    }));
+  } catch (e) { $("#admin-content").innerHTML = `<div class="card"><div class="err">${esc(e.message)}</div></div>`; }
+}
+
+function paymentMethodModal(m, kind) {
+  modal(`<div class="modal-head"><h3>${m ? "Edit" : "Add"} ${kind || m?.kind} method</h3><button data-close>${icon("x")}</button></div>
+    <div class="field"><label class="label">Kind</label><select class="input" id="pm-kind"><option value="deposit" ${((m?.kind || kind) === "deposit") ? "selected" : ""}>Deposit method</option><option value="withdraw" ${((m?.kind || kind) === "withdraw") ? "selected" : ""}>Withdrawal network</option></select></div>
+    <div class="field"><label class="label">Display name</label><input class="input" id="pm-name" value="${esc(m?.name || "")}" placeholder="USDT (TRC20)" /></div>
+    <div class="field"><label class="label">Network</label><input class="input" id="pm-network" value="${esc(m?.network || "")}" placeholder="USDT TRC20" /></div>
+    <div class="field"><label class="label">Deposit wallet address</label><input class="input" id="pm-address" value="${esc(m?.address || "")}" placeholder="Only needed for deposit methods" /></div>
+    <div class="field"><label class="label">Instructions / details</label><input class="input" id="pm-details" value="${esc(m?.details || "")}" placeholder="Send only on this network" /></div>
+    <div class="row between" style="padding:7px 0"><span class="small">Active</span><input type="checkbox" id="pm-active" ${m?.active !== 0 ? "checked" : ""} style="width:18px;height:18px;accent-color:#12d97c" /></div>
+    <div class="field"><label class="label">Sort order</label><input class="input" id="pm-sort" type="number" value="${m?.sort_order || 0}" /></div>
+    <button class="btn block" id="pm-save">Save method</button>`);
+  $("#pm-save").addEventListener("click", async () => {
+    const body = { kind: $("#pm-kind").value, name: $("#pm-name").value, network: $("#pm-network").value, address: $("#pm-address").value, details: $("#pm-details").value, active: $("#pm-active").checked, sort_order: Number($("#pm-sort").value) };
+    try {
+      if (m) await api("/admin/payment-methods/" + m.id, { method: "PATCH", body });
+      else await api("/admin/payment-methods", { method: "POST", body });
+      toast("Payment method saved"); $("#modal-root").innerHTML = ""; adminPayments(); S.config = null;
+    } catch (e) { toast(e.message, "error"); }
+  });
+}
+
+let adminVLeague = "";
+async function adminVirtual() {
+  try {
+    const [ov, teams] = await Promise.all([
+      api("/admin/virtual/overview"),
+      api("/admin/virtual/teams" + (adminVLeague ? "?league=" + adminVLeague : "")),
+    ]);
+    if (S.admin?.tab !== "virtual") return;
+    const list = (teams.teams || []).slice(0, 120);
+    $("#admin-content").innerHTML = `
+      <div class="stats" style="margin-bottom:13px">
+        ${(ov.leagues || []).map((l) => `<div class="stat"><span>${esc(l.name)}</span><b>${l.teams}</b><small>${l.matches} matches · ${l.live} live</small></div>`).join("")}
+      </div>
+      <div class="row between" style="margin-bottom:10px;gap:8px;flex-wrap:wrap">
+        <div class="row" style="gap:6px"><select class="input" id="av-league" style="width:auto"><option value="">All leagues</option>${(ov.leagues || []).map((l) => `<option value="${l.id}" ${adminVLeague === l.id ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select>
+        <input class="input" id="av-search" placeholder="Search team…" style="width:200px" /></div>
+        <div class="row" style="gap:6px"><button class="btn sm ghost" id="av-refresh">Run round & settle</button></div>
+      </div>
+      <div class="tiny dim" style="margin-bottom:7px">Showing ${list.length} of ${(teams.teams || []).length} teams. New rounds start every 3 minutes.</div>
+      <div class="table-wrap"><table><thead><tr><th>Team</th><th>League</th><th>ATT</th><th>DEF</th><th>Form</th><th>P</th><th>Pts</th><th>Actions</th></tr></thead><tbody>
+        ${list.map((t) => `<tr><td><div class="row" style="gap:6px"><span class="vlogo" style="background:${esc(t.color)}">${esc(t.short_name)}</span><b>${esc(t.name)}</b></div></td>
+          <td class="tiny">${esc(t.league_id.toUpperCase())}</td><td>${t.attack}</td><td>${t.defense}</td><td class="tiny">${esc(t.form)}</td><td>${t.played}</td><td><b>${t.points}</b></td>
+          <td><button class="btn xs ghost" data-vteam="${t.id}">Edit</button></td></tr>`).join("")}
+      </tbody></table></div>`;
+    $("#av-league").addEventListener("change", (e) => { adminVLeague = e.target.value; adminVirtual(); });
+    $("#av-search").addEventListener("keydown", async (e) => {
+      if (e.key !== "Enter") return;
+      const q = e.target.value.trim();
+      const r = await api("/admin/virtual/teams?search=" + encodeURIComponent(q));
+      const found = r.teams || [];
+      $(".table-wrap tbody", $("#admin-content")).innerHTML = found.map((t) => `<tr><td><div class="row" style="gap:6px"><span class="vlogo" style="background:${esc(t.color)}">${esc(t.short_name)}</span><b>${esc(t.name)}</b></div></td><td class="tiny">${esc(t.league_id)}</td><td>${t.attack}</td><td>${t.defense}</td><td class="tiny">${esc(t.form)}</td><td>${t.played}</td><td><b>${t.points}</b></td><td><button class="btn xs ghost" data-vteam="${t.id}">Edit</button></td></tr>`).join("");
+      $$("[data-vteam]").forEach((b) => b.addEventListener("click", () => virtualTeamModal(found.find((x) => x.id === b.dataset.vteam))));
+    });
+    $("#av-refresh").addEventListener("click", async () => {
+      try { const r = await api("/admin/virtual/refresh", { method: "POST" }); toast(`Round refreshed · ${r.settled || 0} bets settled`); adminVirtual(); } catch (e) { toast(e.message, "error"); }
+    });
+    $$("[data-vteam]").forEach((b) => b.addEventListener("click", () => virtualTeamModal((teams.teams || []).find((x) => x.id === b.dataset.vteam))));
+  } catch (e) { $("#admin-content").innerHTML = `<div class="card"><div class="err">${esc(e.message)}</div></div>`; }
+}
+
+function virtualTeamModal(t) {
+  if (!t) return;
+  modal(`<div class="modal-head"><h3>Edit virtual team</h3><button data-close>${icon("x")}</button></div>
+    <div class="row" style="gap:8px;margin-bottom:10px"><span class="vlogo lg" style="background:${esc(t.color)}">${esc(t.short_name)}</span><div><b>${esc(t.name)}</b><div class="tiny dim">${esc(t.league_id)} · ${t.played} played · ${t.points} pts</div></div></div>
+    <div class="field"><label class="label">Team name</label><input class="input" id="vt-name" value="${esc(t.name)}" /></div>
+    <div class="row" style="gap:8px"><div class="field" style="flex:1"><label class="label">Attack (50–99)</label><input class="input" id="vt-att" type="number" min="50" max="99" value="${t.attack}" /></div>
+    <div class="field" style="flex:1"><label class="label">Defense (50–99)</label><input class="input" id="vt-def" type="number" min="50" max="99" value="${t.defense}" /></div></div>
+    <div class="field"><label class="label">Colour</label><input class="input" id="vt-color" type="color" value="${esc(t.color)}" style="height:44px;padding:4px" /></div>
+    <div class="row between" style="padding:7px 0"><span class="small">Active</span><input type="checkbox" id="vt-active" ${t.active ? "checked" : ""} style="width:18px;height:18px;accent-color:#12d97c" /></div>
+    <button class="btn block" id="vt-save">Save team</button>`);
+  $("#vt-save").addEventListener("click", async () => {
+    try {
+      await api("/admin/virtual/teams/" + t.id, { method: "PATCH", body: { name: $("#vt-name").value, attack: Number($("#vt-att").value), defense: Number($("#vt-def").value), color: $("#vt-color").value, active: $("#vt-active").checked } });
+      toast("Virtual team updated"); $("#modal-root").innerHTML = ""; adminVirtual();
+    } catch (e) { toast(e.message, "error"); }
+  });
+}
+
+async function adminAnalytics(days = 30) {
+  try {
+    const d = await api("/admin/analytics?days=" + days);
+    if (S.admin?.tab !== "analytics") return;
+    const t = d.totals || {};
+    const series = d.series || [];
+    const maxMoney = Math.max(1, ...series.map((x) => Math.max(x.total_stake || 0, x.total_payouts || 0)));
+    const maxSignup = Math.max(1, ...series.map((x) => x.signups || 0));
+    $("#admin-content").innerHTML = `
+      <div class="row between" style="margin-bottom:12px">
+        <div class="tabs" style="margin:0">${[7, 30, 90].map((n) => `<button class="${days === n ? "active" : ""}" data-adays="${n}">${n} days</button>`).join("")}</div>
+        <span class="tiny dim">Updated ${new Date().toLocaleTimeString("en-GB", { hour12: false })}</span>
+      </div>
+      <div class="stats">
+        ${[
+          ["Gross revenue", money(t.ggr), "staked − payouts", "lime"],
+          ["Total staked", money(t.staked), `${t.bets} bets`, ""],
+          ["Payouts", money(t.payouts), "winning bets", "green"],
+          ["Deposits", money(t.deposits), `${t.depositors} depositors`, ""],
+          ["Withdrawals", money(t.withdrawals), "paid out", ""],
+          ["Users", t.users, `${t.new_users} new in range`, ""],
+          ["Active users 7d", t.active_users_7d, `${t.bet_conversion}% have bet`, ""],
+          ["Win rate", t.win_rate + "%", `${t.won} won / ${t.lost} lost`, ""],
+        ].map(([label, val, sub, cls]) => `<div class="stat"><span>${label}</span><b class="${cls}">${val}</b><small>${sub}</small></div>`).join("")}
+      </div>
+      <div class="grid" style="grid-template-columns:1.4fr .6fr;margin-top:13px">
+        <div class="card">
+          <div class="row between"><b>Daily stakes vs payouts</b><span class="tiny dim">${days} days</span></div>
+          <div class="chart" id="chart-money">${series.map((x) => `<div style="flex:1;display:flex;gap:2px;align-items:flex-end;height:100%"><div class="bar" style="height:${Math.round(((x.total_stake || 0) / maxMoney) * 100)}%" title="${x.date} staked ${money(x.total_stake)}"></div><div class="bar payout" style="height:${Math.round(((x.total_payouts || 0) / maxMoney) * 100)}%" title="${x.date} payouts ${money(x.total_payouts)}"></div></div>`).join("")}</div>
+          <div class="legend"><span><i style="background:var(--green)"></i>Staked</span><span><i style="background:var(--blue)"></i>Payouts</span></div>
+        </div>
+        <div class="card">
+          <b>Progress</b>
+          <div class="kv"><span>Deposit conversion</span><b>${t.deposit_conversion}%</b></div>
+          <div class="kv"><span>Bet conversion</span><b>${t.bet_conversion}%</b></div>
+          <div class="kv"><span>ARPU (range)</span><b>${money(t.arpu)}</b></div>
+          <div class="kv"><span>Avg stake</span><b>${money(t.avg_stake)}</b></div>
+          <div class="kv"><span>Real / Virtual bets</span><b>${t.real_bets} / ${t.virtual_bets}</b></div>
+          <div class="kv"><span>Open bets</span><b>${t.active_bets} + ${t.active_virtual_bets} virtual</b></div>
+          <div class="kv"><span>Pending deposits</span><b>${t.pending_deposits} · ${money(t.pending_deposits_amount)}</b></div>
+          <div class="kv"><span>Pending withdrawals</span><b>${t.pending_withdrawals} · ${money(t.pending_withdrawals_amount)}</b></div>
+        </div>
+      </div>
+      <div class="grid" style="grid-template-columns:1.4fr .6fr;margin-top:13px">
+        <div class="card">
+          <div class="row between"><b>New users per day</b><span class="tiny dim">${t.users} total</span></div>
+          <div class="chart" style="height:90px">${series.map((x) => `<div class="bar" style="height:${Math.round(((x.signups || 0) / maxSignup) * 100)}%" title="${x.date}: ${x.signups}"></div>`).join("")}</div>
+        </div>
+        <div class="card">
+          <b>Infrastructure</b>
+          <div class="kv"><span>API calls (range)</span><b>${d.infrastructure?.api_calls || 0}</b></div>
+          <div class="kv"><span>Cached ESPN feeds</span><b>${d.infrastructure?.espn_cached_leagues_days || 0}</b></div>
+          <div class="kv"><span>Support messages</span><b>${t.support_messages}</b></div>
+          <div class="kv"><span>Unread support</span><b>${t.unread_support}</b></div>
+        </div>
+      </div>
+      <div class="card" style="margin-top:13px"><b>Top users by stake</b>
+        <div class="table-wrap" style="margin-top:8px"><table><thead><tr><th>User</th><th>Bets</th><th>Staked</th><th>Payouts</th></tr></thead><tbody>
+          ${(d.top_users || []).map((u) => `<tr><td><b>${esc(u.name)}</b><div class="tiny dim">${esc(u.email)}</div></td><td>${u.bets}</td><td>${money(u.stake)}</td><td class="green">${money(u.payout)}</td></tr>`).join("") || `<tr><td colspan="4" class="dim">No betting activity in this range yet.</td></tr>`}
+        </tbody></table></div>
+      </div>`;
+    $$("[data-adays]").forEach((b) => b.addEventListener("click", () => adminAnalytics(Number(b.dataset.adays))));
   } catch (e) { $("#admin-content").innerHTML = `<div class="card"><div class="err">${esc(e.message)}</div></div>`; }
 }
 
