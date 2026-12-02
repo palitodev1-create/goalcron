@@ -16,6 +16,7 @@ import {
   refreshUpcoming,
 } from "./football";
 import { getBetsForUser, placeBet, settleBets, BetError } from "./bets";
+import { getEspnMatches, getEspnLive, findEspnForTeams, mergeApiForBetting, type DisplayMatch } from "./espn";
 
 export const wallet = new Hono<{ Bindings: Env }>();
 export const matches = new Hono<{ Bindings: Env }>();
@@ -209,40 +210,94 @@ function filterMatches(list: any[], opts: { category?: string; league?: number; 
   return out;
 }
 
+export async function apiWindow(env: Env) {
+  const rows = await env.DB.prepare(
+    `SELECT * FROM matches_cache WHERE league_id IN (${LEAGUE_IDS.join(",")})
+     AND kickoff BETWEEN ? AND ? ORDER BY kickoff ASC`,
+  )
+    .bind(now() - 2 * 86400, now() + 10 * 86400)
+    .all<any>();
+  return rows.results || [];
+}
+
+function apiRowToDisplay(row: any): DisplayMatch {
+  const league = ALLOWED_LEAGUES.find((l) => l.id === row.league_id);
+  const short = row.status_short;
+  return {
+    id: Number(row.fixture_id),
+    source: "api",
+    league_id: row.league_id,
+    league: row.league_name,
+    country: row.country || league?.country || "",
+    category: league?.category || "clubs",
+    home: { name: row.home_name, logo: row.home_logo || "" },
+    away: { name: row.away_name, logo: row.away_logo || "" },
+    kickoff: Number(row.kickoff),
+    status: short,
+    status_long: row.status_long || short,
+    minute: row.minute ?? null,
+    home_goals: row.home_goals ?? null,
+    away_goals: row.away_goals ?? null,
+    venue: row.venue || "",
+    city: row.city || "",
+    live: ["1H", "2H", "HT", "ET", "P", "LIVE"].includes(short),
+    finished: ["FT", "AET", "PEN"].includes(short),
+    cancelled: ["PST", "CANC", "ABD", "SUSP"].includes(short),
+    betting: short === "NS" && Number(row.kickoff) > now() - 300,
+    bet_fixture_id: Number(row.fixture_id),
+  };
+}
+
+/**
+ * Match list: ESPN free display layer first. API-Football is only used to
+ * attach real fixture IDs (for betting/settlement) and as a failure fallback.
+ */
 export async function matchesPayload(env: Env, url: URL) {
   const date = url.searchParams.get("date");
   const liveOnly = url.searchParams.get("live") === "1";
+  let source: "espn" | "api" = "espn";
   let stale = false;
-  let lastUpdated: number | null = null;
+  let message: string | null = null;
+  let base: DisplayMatch[] = [];
+  let lastUpdated = now();
 
-  const cachedInfo = await env.DB.prepare("SELECT fetched_at FROM api_cache WHERE cache_key = 'live:all'").first<any>();
-  lastUpdated = cachedInfo?.fetched_at || null;
+  const espn = await getEspnMatches(env, date || (liveOnly ? dayString(0) : 7));
+  const rows = await apiWindow(env).catch(() => []);
+  let merged: DisplayMatch[] = [];
 
-  let list: any[] = [];
-  if (date) {
-    const ttl = Number(await (await import("./db")).getSetting(env, "fixtures_cache_seconds")) || 1800;
-    const r = await refreshDate(env, date, ttl);
-    stale = r.stale;
-    list = await listByDate(env, date);
-  } else if (liveOnly) {
-    const r = await refreshLive(env);
-    stale = r.stale;
-    list = await listLive(env);
+  if (espn.ok) {
+    merged = mergeApiForBetting(espn.matches, rows);
+    if (!merged.length && rows.length) {
+      merged = rows.map(apiRowToDisplay);
+      source = "api";
+    }
   } else {
-    const count = await env.DB.prepare(
-      `SELECT COUNT(*) as c FROM matches_cache WHERE league_id IN (${LEAGUE_IDS.join(",")}) AND status_short='NS' AND kickoff > ?`,
-    )
-      .bind(now())
-      .first<{ c: number }>();
-    const lastRefresh = Number((await (await import("./db")).getSetting(env, "last_upcoming_refresh_at")) || 0);
-    if ((count?.c || 0) < 6 && now() - lastRefresh > 1800) {
-      await (await import("./db")).setSetting(env, "last_upcoming_refresh_at", String(now()));
+    source = "api";
+    let fallback;
+    if (liveOnly) fallback = await refreshLive(env);
+    else if (date) {
+      const ttl = Number(await (await import("./db")).getSetting(env, "fixtures_cache_seconds")) || 21600;
+      fallback = await refreshDate(env, date, ttl);
+    } else {
       await refreshUpcoming(env, 3);
     }
-    list = [...(await listLive(env)), ...(await listUpcoming(env, 15))];
+    stale = fallback?.stale || true;
+    const freshRows = await apiWindow(env);
+    merged = freshRows.map(apiRowToDisplay);
+    const cached = await env.DB.prepare("SELECT fetched_at FROM api_cache WHERE cache_key = 'live:all'").first<any>();
+    lastUpdated = cached?.fetched_at || 0;
+    message = `Showing cached matches — live update paused. Last updated: ${
+      lastUpdated ? new Date(lastUpdated * 1000).toLocaleString("en-GB", { timeZone: "Africa/Lagos" }) : "unknown"
+    }`;
   }
 
-  const filtered = filterMatches(list, {
+  if (liveOnly) merged = merged.filter((m) => m.live);
+  if (date) {
+    const start = Math.floor(new Date(date + "T00:00:00Z").getTime() / 1000);
+    merged = merged.filter((m) => m.kickoff >= start && m.kickoff < start + 86400);
+  }
+
+  const filtered = filterMatches(merged, {
     category: url.searchParams.get("category") || undefined,
     league: url.searchParams.get("league") ? Number(url.searchParams.get("league")) : undefined,
     search: url.searchParams.get("search") || undefined,
@@ -250,18 +305,20 @@ export async function matchesPayload(env: Env, url: URL) {
   });
   const seen = new Set<number>();
   const unique = filtered.filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+  unique.sort((a, b) => {
+    if (a.live !== b.live) return a.live ? -1 : 1;
+    return a.kickoff - b.kickoff;
+  });
 
   return {
     matches: unique,
     total: unique.length,
-    leagues_count: new Set(unique.map((m) => m.league_id)).size || 9,
+    leagues_count: new Set(unique.map((m) => m.league_id)).size,
+    source,
     stale,
     last_updated: lastUpdated,
-    message: stale
-      ? `Showing cached matches — live update paused. Last updated: ${
-          lastUpdated ? new Date(lastUpdated * 1000).toLocaleString("en-GB", { timeZone: "Africa/Lagos" }) : "unknown"
-        }`
-      : null,
+    betting_available: unique.filter((m) => m.betting).length,
+    message: message || (source === "espn" && espn.failures > 0 ? "Some leagues are temporarily unavailable — showing the rest of today's fixtures." : null),
   };
 }
 
@@ -269,6 +326,7 @@ publicApi.get("/matches", async (c) => c.json(await matchesPayload(c.env, new UR
 
 publicApi.get("/matches/live", async (c) => {
   const betId = c.req.query("bet_id");
+  const rows = await apiWindow(c.env).catch(() => []);
   if (betId) {
     const user = await requireUser(c);
     if (!user) return c.json({ error: "Unauthorized" }, 401);
@@ -276,29 +334,49 @@ publicApi.get("/matches/live", async (c) => {
       .bind(betId, user.id)
       .first<any>();
     if (!bet) return c.json({ error: "Bet not found" }, 404);
-    const sels = await c.env.DB.prepare("SELECT fixture_id FROM bet_selections WHERE bet_id = ?")
+    const sels = await c.env.DB.prepare("SELECT * FROM bet_selections WHERE bet_id = ?")
       .bind(betId)
       .all<any>();
-    let budget = 6;
+    const espnToday = await getEspnMatches(c.env, dayString(0)).catch(() => ({ ok: false } as any));
+    const out: any[] = [];
     for (const s of sels.results || []) {
-      const m = await getMatch(c.env, s.fixture_id);
-      if (!m?.finished && budget > 0) {
-        budget--;
-        await refreshFixture(c.env, s.fixture_id);
-      }
-    }
-    const out = [];
-    for (const s of sels.results || []) {
-      const m = await getMatch(c.env, s.fixture_id);
+      const espn = await findEspnForTeams(c.env, s.home_name, s.away_name, Number(s.kickoff || 0)).catch(() => null);
+      const apiRow = rows.find((r) => Number(r.fixture_id) === Number(s.fixture_id));
+      const fallback = apiRow ? apiRowToDisplay(apiRow) : await getMatch(c.env, Number(s.fixture_id));
+      const m = espn
+        ? { ...espn, bet_fixture_id: Number(s.fixture_id), betting: true, prediction: s.prediction }
+        : fallback
+          ? { ...(fallback as any), betting: true, bet_fixture_id: Number(s.fixture_id), prediction: s.prediction }
+          : null;
       if (m) out.push(m);
+    }
+    if (!out.length && (espnToday as any).ok === false) {
+      await refreshLive(c.env).catch(() => {});
+      for (const s of sels.results || []) {
+        const m = await getMatch(c.env, Number(s.fixture_id));
+        if (m) out.push({ ...m, betting: true, bet_fixture_id: Number(s.fixture_id), prediction: s.prediction });
+      }
     }
     return c.json({ matches: out, bet_id: betId });
   }
+
+  const espn = await getEspnLive(c.env);
+  if (espn.ok) {
+    const merged = mergeApiForBetting(espn.matches, rows).filter((m) => m.live);
+    return c.json({
+      matches: merged,
+      stale: false,
+      last_updated: now(),
+      source: "espn",
+      message: null,
+    });
+  }
   const r = await refreshLive(c.env);
   return c.json({
-    matches: await listLive(c.env),
+    matches: (await listLive(c.env)).map((m: any) => ({ ...m, source: "api", bet_fixture_id: m.id, betting: true })),
     stale: r.stale,
     last_updated: r.fetchedAt,
+    source: "api",
     message: r.stale ? "Showing cached live matches — live update paused." : null,
   });
 });
@@ -306,12 +384,25 @@ publicApi.get("/matches/live", async (c) => {
 publicApi.get("/matches/:id", async (c) => {
   const id = Number(c.req.param("id"));
   if (!id) return c.json({ error: "Invalid match id" }, 400);
+
   const cached = await getMatch(c.env, id);
-  if (!cached || (!cached.finished && !cached.cancelled)) {
-    await refreshFixture(c.env, id);
+  if (cached) {
+    return c.json({ match: { ...cached, source: "api", betting: cached.status === "NS", bet_fixture_id: id } });
   }
+
+  // ESPN ids are large; look in the free display cache before touching API quota.
+  const espn = await getEspnMatches(c.env, 7);
+  const found = espn.matches.find((m) => Number(m.id) === id || Number(m.espn_id) === id);
+  if (found) {
+    const rows = await apiWindow(c.env);
+    const merged = mergeApiForBetting([found], rows);
+    return c.json({ match: merged[0], source: "espn" });
+  }
+
+  if (id < 1_000_000_000) await refreshFixture(c.env, id);
   const m = await getMatch(c.env, id);
-  return c.json({ match: m, cached: !!m });
+  if (!m) return c.json({ error: "Match not found" }, 404);
+  return c.json({ match: { ...m, source: "api", bet_fixture_id: id, betting: false } });
 });
 
 publicApi.get("/leagues", async (c) => c.json({ leagues: ALLOWED_LEAGUES }));

@@ -515,6 +515,19 @@ admin.patch("/settings", async (c) => {
   return c.json({ ok: true });
 });
 
+admin.post("/email-test", async (c) => {
+  const b = await c.req.json().catch(() => ({}));
+  const to = String(b.email || "palitodev3@yahoo.com");
+  const r = await sendEmail(
+    c.env,
+    to,
+    "GoalCron email test",
+    "<p>This is a test email from your GoalCron deployment. Email delivery is working.</p>",
+    { title: "Email delivery working", cta: { label: "Open GoalCron", url: c.env.APP_URL } },
+  );
+  return c.json({ ok: r.ok, provider: r.provider || null, error: r.error || null, to });
+});
+
 admin.get("/api-health", async (c) => c.json(await apiHealth(c.env)));
 
 admin.post("/api-health/test", async (c) => {

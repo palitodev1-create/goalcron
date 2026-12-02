@@ -2,11 +2,12 @@
 
 A complete, production-deployed football betting platform built on **Cloudflare Workers + D1**, with a mobile-first dark UI (green/black), admin console, betting engine, live scores, wallet ledger, Telegram bot, email, Web Push and live support chat.
 
-- **App:** https://goalcron.goalcron.workers.dev
-- **Admin console:** https://goalcron.goalcron.workers.dev/#/admin
+- **App (Cloudflare Pages):** https://goalcron.pages.dev
+- **Admin console:** https://goalcron.pages.dev/#/admin
+- **Worker API / cron backend:** https://goalcron.goalcron.workers.dev
 - **Admin email:** `palito.com.usd@gmail.com`
 - **Football data:** API-Football v3 (`https://v3.football.api-sports.io`) only.
-- **Stack:** TypeScript Worker (Hono), Cloudflare D1 (SQLite), static SPA (vanilla JS), cron trigger every minute.
+- **Stack:** TypeScript Worker (Hono), Cloudflare D1 (SQLite), static SPA on Cloudflare Pages, Pages Function API proxy, cron trigger every minute.
 
 ---
 
@@ -24,6 +25,16 @@ A complete, production-deployed football betting platform built on **Cloudflare 
 - Support live chat (3-second polling), image attachments, typing indicator, seen ticks, offline note.
 - Profile: withdrawal method, notification toggles, password, Telegram link, referrals, logout.
 - Bottom navigation: Home · Matches · My Bets · Wallet · Support · Profile.
+
+### Match list + live scores (free display layer)
+- **ESPN public scoreboards** power the match list and live scores — no key, no daily quota:
+  `eng.1`, `esp.1`, `ita.1`, `ger.1`, `fra.1`, `bra.1`, `uefa.champions`.
+- Match cards show league, country, both teams and logos, kickoff (Africa/Lagos), status, live minute and live score.
+- ESPN data is cached for **30 seconds** for today and 15 minutes for future dates; the frontend polls every 10 seconds.
+- Upcoming fixtures for the next **7 days** are fetched from ESPN.
+- **API-Football is now used only for bet validation and settlement** (the two existing keys, with Key 1 → Key 2 fallback). It attaches real API fixture IDs to ESPN matches so bets settle correctly.
+- If ESPN fails, the app falls back to API-Football Key 1 → Key 2 → cached matches, and shows the “Live update paused” banner. The page never goes blank.
+- Matches that ESPN lists but API-Football does not cover are shown as **Preview only** (no bet buttons) instead of silently failing settlement.
 
 ### Betting engine
 - Default plans:
@@ -104,6 +115,22 @@ GET  /api/admin/*               POST /api/admin/*
 
 ---
 
+## Deployment topology
+
+```
+Browser → https://goalcron.pages.dev (Cloudflare Pages, static SPA + /api proxy)
+        → https://goalcron.goalcron.workers.dev (Worker API, D1, cron, Telegram, Web Push)
+```
+
+- The Pages Function `functions/api/[[path]].ts` proxies every `/api/*` request to the Worker, so the SPA is same-origin and no CORS is needed.
+- Cron runs on the Worker only (Pages has no cron). Pages production branch is `main`.
+- Redeploy commands:
+
+```bash
+npx wrangler deploy
+npx wrangler pages deploy public --project-name=goalcron --branch=main
+```
+
 ## Football data: keys, caching, quotas
 
 Only **two** API-Football keys exist:
@@ -116,10 +143,13 @@ Both keys are stored as Worker secrets; admin can override them in Settings. Cal
 Every response is cached in `api_cache` and normalised into `matches_cache`. The frontend polls cached data every 10 seconds; the backend calls API-Football at most once per cache window per endpoint. Cache windows are configurable in Admin → Settings (defaults: live 1200 s, fixtures 21600 s, settlement 1800 s) and are deliberately generous because the supplied keys are on the **Free plan** (100 requests/day each, no `next`/`last`, dates limited to the current ±1 day, seasons 2022–2024 only).
 
 Because the Free plan does not expose `next=15` / `last=15` or season 2025 fixtures, GoalCron:
-- builds its upcoming list from date endpoints (`/fixtures?date=YYYY-MM-DD`), filtering to the 9 leagues;
+- uses **ESPN for all match-list and live-score display** (see above), so the 100/day API quota is spent only on bet validation/settlement;
+- builds the API fixture window from date endpoints (`/fixtures?date=YYYY-MM-DD`);
 - automatically falls back from the configured season (2025) to 2024 for season-scoped endpoints such as standings;
 - caches plan-restricted empty responses so it does not waste quota;
 - serves the last cached data with the banner *“Showing cached matches — live update paused”* when both keys fail.
+
+Email is wired to **Brevo** (`BREVO_API_KEY` worker secret). The supplied account is valid, but Brevo currently returns `403 — SMTP account is not yet activated`; activate SMTP / the sending domain in Brevo, then press **Send test email** in Admin → Settings.
 
 When you upgrade API-Football, set the season back to 2025 in Admin → Settings; no code change is required.
 

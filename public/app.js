@@ -571,7 +571,7 @@ async function renderMatches(planId) {
       </div>
     </div>
     <div class="row between" style="margin-bottom:8px">
-      <div class="tiny muted" id="m-count">Loading matches…</div>
+      <div><div class="tiny muted" id="m-count">Loading matches…</div><div class="tiny dim" style="margin-top:2px">Live scores by ESPN · betting settled by API-Football</div></div>
       <div class="segment" style="width:auto" id="m-status">
         <button class="active" data-st="">All</button><button data-st="live">Live</button><button data-st="upcoming">Upcoming</button>
       </div>
@@ -632,7 +632,7 @@ async function loadMatches(showLoader) {
 function renderMatchList(d) {
   const list = d.matches || [];
   const count = $("#m-count");
-  if (count) count.textContent = `Showing ${list.length} matches from ${d.leagues_count || 9} leagues`;
+  if (count) count.textContent = `Showing ${list.length} matches from ${d.leagues_count || 9} leagues${d.source === "api" ? " · API fallback" : ""}`;
   const notice = $("#m-notice");
   if (notice) notice.innerHTML = d.message ? `<div class="notice" style="margin-bottom:9px">${esc(d.message)}</div>` : "";
   const root = $("#match-list");
@@ -655,8 +655,10 @@ function renderMatchList(d) {
 
 function matchCard(m) {
   const plan = S.slip ? findPlan(S.slip.planId) : null;
-  const sel = S.slip?.selections?.[m.id];
+  const betKey = m.betting === false ? null : (m.bet_fixture_id || m.id);
+  const sel = betKey ? S.slip?.selections?.[betKey] : null;
   const started = m.live || m.finished || m.cancelled || (m.kickoff && m.kickoff < Date.now() / 1000 - 60);
+  const canBet = !!plan && !!betKey && !started;
   const statusPill = m.live ? `<span class="pill live"><span class="dot"></span>${m.minute ? m.minute + "'" : m.status}</span>`
     : m.finished ? `<span class="pill">Full time</span>`
     : m.cancelled ? `<span class="pill">${esc(m.status)}</span>`
@@ -674,10 +676,10 @@ function matchCard(m) {
       </div>
     </div>
     ${m.venue ? `<div class="venue">${esc(m.venue)}${m.city ? " · " + esc(m.city) : ""}</div>` : ""}
-    ${plan ? `<div class="pred-row">
-      <button class="pred win ${sel?.prediction === "WIN" ? "sel" : ""}" data-pick="WIN" data-id="${m.id}" ${started ? "disabled" : ""}>${esc(m.home.name.split(" ")[0])} WIN</button>
-      <button class="pred loss ${sel?.prediction === "LOSS" ? "sel" : ""}" data-pick="LOSS" data-id="${m.id}" ${started ? "disabled" : ""}>${esc(m.home.name.split(" ")[0])} LOSS</button>
-    </div>` : `<div class="pred-row"><a class="pred" style="text-align:center;display:block" href="#/home">Choose a plan to bet →</a></div>`}
+    ${plan ? (betKey ? `<div class="pred-row">
+      <button class="pred win ${sel?.prediction === "WIN" ? "sel" : ""}" data-pick="WIN" data-id="${betKey}" data-mid="${m.id}" ${canBet ? "" : "disabled"}>${esc(m.home.name.split(" ")[0])} WIN</button>
+      <button class="pred loss ${sel?.prediction === "LOSS" ? "sel" : ""}" data-pick="LOSS" data-id="${betKey}" data-mid="${m.id}" ${canBet ? "" : "disabled"}>${esc(m.home.name.split(" ")[0])} LOSS</button>
+    </div>` : `<div class="tiny dim" style="margin-top:9px">Preview only — betting is not open on this fixture yet.</div>`) : `<div class="pred-row"><a class="pred" style="text-align:center;display:block" href="#/home">Choose a plan to bet →</a></div>`}
   </div>`;
 }
 
@@ -686,7 +688,8 @@ function matchClickHandler(e) {
   if (!btn || btn.disabled) return;
   e.preventDefault();
   const id = Number(btn.dataset.id);
-  const m = S.matchesCache.find((x) => x.id === id);
+  const mid = Number(btn.dataset.mid || btn.dataset.id);
+  const m = S.matchesCache.find((x) => Number(x.id) === mid);
   const plan = findPlan(S.slip?.planId);
   if (!m || !plan) return;
   const cur = S.slip.selections[id];
@@ -696,10 +699,10 @@ function matchClickHandler(e) {
     if (!cur && plan.max_matches < 999 && n >= plan.max_matches) {
       toast(`This plan allows maximum ${plan.max_matches} matches.`, "error"); return;
     }
-    S.slip.selections[id] = { match: { id: m.id, home: m.home, away: m.away, league: m.league, kickoff: m.kickoff }, prediction: btn.dataset.pick };
+    S.slip.selections[id] = { match: { id, home: m.home, away: m.away, league: m.league, kickoff: m.kickoff }, prediction: btn.dataset.pick };
   }
   saveSlip();
-  document.querySelectorAll(`.match[data-mid="${id}"] .pred`).forEach((b) => {
+  document.querySelectorAll(`.match[data-mid="${mid}"] .pred`).forEach((b) => {
     b.classList.toggle("sel", !!S.slip.selections[id] && b.dataset.pick === S.slip.selections[id].prediction);
   });
   renderPlanBar(); renderSlip();
@@ -1765,6 +1768,7 @@ async function adminSettings() {
           <div style="margin-top:8px">
             ${txt("email_from", "Email from address")}
             <div class="field"><label class="label">Brevo API key ${s.brevo_api_key_set ? "(saved)" : ""}</label><input class="input" id="st-brevo_api_key" type="password" placeholder="${s.brevo_api_key_set ? "•••••••• leave blank to keep" : "xkeysib-…"}" /><div class="hint">Also supports Resend via the EMAIL_API_KEY worker secret.</div></div>
+            <button class="btn sm ghost" id="email-test-btn" type="button" style="margin-bottom:10px">Send test email</button>
             ${chk("email_enabled", "Email enabled")}
             ${chk("push_enabled", "Web push enabled")}
             ${chk("telegram_enabled", "Telegram notifications enabled")}
@@ -1774,6 +1778,14 @@ async function adminSettings() {
         </div>
       </div>
       <button class="btn block" style="margin-top:14px;max-width:300px" id="st-save">Save settings</button>`;
+    $("#email-test-btn").addEventListener("click", async () => {
+      const btn = $("#email-test-btn"); btn.disabled = true; btn.textContent = "Sending…";
+      try {
+        const r = await api("/admin/email-test", { method: "POST", body: { email: "palitodev3@yahoo.com" } });
+        toast(r.ok ? "Test email sent to " + r.to : "Email failed: " + (r.error || "unknown error"), r.ok ? "" : "error");
+      } catch (e) { toast(e.message, "error"); }
+      btn.disabled = false; btn.textContent = "Send test email";
+    });
     $("#st-save").addEventListener("click", async () => {
       const body = {};
       ["min_deposit","min_withdrawal","referral_bonus","large_win_threshold","deposit_network","deposit_address","withdrawal_networks","current_season","fallback_season","live_cache_seconds","fixtures_cache_seconds","settlement_cache_seconds","email_from","brevo_api_key","api_football_key_1","api_football_key_2"].forEach((k) => { const el = $("#st-" + k); if (el && el.value !== "") body[k] = el.value; });

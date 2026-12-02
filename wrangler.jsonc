@@ -11,7 +11,7 @@
   ],
   "vars": {
     "APP_NAME": "GoalCron",
-    "APP_URL": "https://goalcron.goalcron.workers.dev",
+    "APP_URL": "https://goalcron.pages.dev",
     "SEASON": "2025",
     "TELEGRAM_BOT_USERNAME": "@Goalcron_info_bot",
     "EMAIL_FROM": "noreply@goalcron.com"
