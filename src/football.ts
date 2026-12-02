@@ -121,7 +121,7 @@ async function fetchWithKey(env: Env, name: string, value: string, path: string)
   planRestricted: boolean;
 }> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 7000);
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
     const res = await fetch(BASE + path, {
       headers: {
@@ -152,7 +152,15 @@ async function fetchWithKey(env: Env, name: string, value: string, path: string)
     const response = data?.response;
     if (!res.ok) {
       const err = `HTTP ${res.status} ${JSON.stringify(errors || data).slice(0, 250)}`;
-      await logApi(env, name, path, res.status, false, err, remaining);
+      if (res.status === 429) {
+        try {
+          await env.DB.prepare(
+            "INSERT INTO api_logs (key_name, endpoint, status, ok, error, remaining, created_at) VALUES (?,?,?,0,?,?,?)",
+          ).bind(name, path, res.status, err, remaining, now()).run();
+        } catch {}
+      } else {
+        await logApi(env, name, path, res.status, false, err, remaining);
+      }
       return {
         ok: false,
         status: res.status,
@@ -165,7 +173,8 @@ async function fetchWithKey(env: Env, name: string, value: string, path: string)
     if (hasErrors) {
       const err = JSON.stringify(errors).slice(0, 300);
       const plan = isPlanRestriction(errors);
-      if (plan) {
+      const throttled = /ratelimit|rate limit|too many requests|per minute/i.test(err);
+      if (plan || throttled) {
         // A plan limit is not a key failure: log it without marking the key broken.
         try {
           await env.DB.prepare(
@@ -192,7 +201,7 @@ async function fetchWithKey(env: Env, name: string, value: string, path: string)
     await logApi(env, name, path, res.status, true, "", remaining);
     return { ok: true, status: res.status, data, error: "", remaining, keyFailure: false, planRestricted: false };
   } catch (e: any) {
-    const err = e?.name === "AbortError" ? "Timeout after 7s" : String(e?.message || e);
+    const err = e?.name === "AbortError" ? "Timeout after 5s" : String(e?.message || e);
     await logApi(env, name, path, 0, false, err, null);
     return { ok: false, status: 0, error: err, remaining: null, keyFailure: true, planRestricted: false };
   } finally {
@@ -381,7 +390,7 @@ export async function refreshDaySheets(env: Env, opts: { force?: boolean } = {})
 }
 
 /** Fetch upcoming fixture days (free API plan has no next=N support). */
-export async function refreshUpcoming(env: Env, days = 10, force = false): Promise<void> {
+export async function refreshUpcoming(env: Env, days = 3, force = false): Promise<void> {
   const ttl = Number(await getSetting(env, "fixtures_cache_seconds")) || 21600;
   for (let i = 0; i < days; i++) {
     await refreshDate(env, dayString(i), ttl, force);

@@ -113,6 +113,14 @@ export async function runCron(env: Env) {
         await notifyAdmins(env, `API Health: Key 1 failed. ${st.last_error?.slice(0, 160) || ""}`);
       }
     }
+    const fallback = await env.DB.prepare("SELECT value FROM settings WHERE key='last_key_fallback_at'").first<any>();
+    if (fallback?.value && now() - Number(fallback.value) < 180) {
+      const last = await env.DB.prepare("SELECT value FROM settings WHERE key='last_fallback_alert_at'").first<any>();
+      if (!last || now() - Number(last.value) > 1800) {
+        await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('last_fallback_alert_at', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(String(now())).run();
+        await notifyAdmins(env, "API Health: Key 1 failed and Key 2 was used successfully.");
+      }
+    }
   } catch {
     // ignore
   }

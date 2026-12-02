@@ -492,6 +492,7 @@ function liveMini(m) {
 
 function maybeAskPush() {
   if (!("Notification" in window) || !S.config?.vapid_public_key) return;
+  if (localStorage.getItem("gc_push_asked") === "1") return;
   if (Notification.permission === "default") {
     setTimeout(() => {
       modal(`<div class="modal-head"><h3>Stay on top of every goal</h3><button data-close>${icon("x")}</button></div>
@@ -501,6 +502,7 @@ function maybeAskPush() {
       $("#allow-push").addEventListener("click", async () => { await enablePush(true); $("#modal-root").innerHTML = ""; });
     }, 1200);
   }
+  localStorage.setItem("gc_push_asked", "1");
 }
 
 async function registerSW() {
@@ -1750,6 +1752,13 @@ async function adminSettings() {
             <div class="field"><label class="label">Key 2 — fallback ${s.api_key_2_set ? "(saved)" : ""}</label><input class="input" id="st-api_football_key_2" type="password" placeholder="${s.api_key_2_set ? "•••••••• leave blank to keep" : "Paste Key 2"}" /></div>
             <div class="hint">Only two keys exist. Key 1 is always tried first; Key 2 is used only when Key 1 fails.</div>
           </div>
+        </div>
+        <div class="card">
+          <b>Admin Telegram</b>
+          <div class="row between small" style="margin-top:9px"><span class="muted">Status</span><b class="${s.admin_telegram_chat_id ? "green" : "amber"}">${s.admin_telegram_chat_id ? "Linked" : "Not linked"}</b></div>
+          <div class="row between small" style="margin-top:5px"><span class="muted">Bot</span><b>${esc(S.config?.telegram_username || "@Goalcron_info_bot")}</b></div>
+          <div class="hint">Open the bot, send /start, then send your admin email to link admin alerts.</div>
+          <a class="btn sm dark block" style="margin-top:8px" target="_blank" rel="noopener" href="https://t.me/${esc((S.config?.telegram_username || "@Goalcron_info_bot").replace("@", ""))}">Open Telegram bot</a>
         </div>
         <div class="card">
           <b>Email + notifications</b>

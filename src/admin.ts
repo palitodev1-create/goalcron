@@ -594,7 +594,7 @@ admin.post("/settle", async (c) => {
 
 admin.post("/refresh-upcoming", async (c) => {
   const { refreshUpcoming } = await import("./football");
-  await refreshUpcoming(c.env, 10, true);
+  await refreshUpcoming(c.env, 3, true);
   const count = await c.env.DB.prepare("SELECT COUNT(*) as c FROM matches_cache WHERE status_short='NS' AND kickoff > ?").bind(now()).first<any>();
   return c.json({ ok: true, upcoming: count?.c || 0 });
 });

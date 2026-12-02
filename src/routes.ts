@@ -234,7 +234,11 @@ export async function matchesPayload(env: Env, url: URL) {
     )
       .bind(now())
       .first<{ c: number }>();
-    if ((count?.c || 0) < 30) await refreshUpcoming(env, 10);
+    const lastRefresh = Number((await (await import("./db")).getSetting(env, "last_upcoming_refresh_at")) || 0);
+    if ((count?.c || 0) < 6 && now() - lastRefresh > 1800) {
+      await (await import("./db")).setSetting(env, "last_upcoming_refresh_at", String(now()));
+      await refreshUpcoming(env, 3);
+    }
     list = [...(await listLive(env)), ...(await listUpcoming(env, 15))];
   }
 
