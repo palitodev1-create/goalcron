@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "goalcron",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-01-01",
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  "observability": { "enabled": true },
+  "triggers": { "crons": ["* * * * *"] },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "goalcron-db", "database_id": "00000000-0000-0000-0000-000000000000" }
+  ],
+  "vars": {
+    "APP_NAME": "GoalCron",
+    "APP_URL": "https://goalcron.goalcron.workers.dev",
+    "SEASON": "2025",
+    "TELEGRAM_BOT_USERNAME": "@Goalcron_info_bot",
+    "EMAIL_FROM": "noreply@goalcron.com"
+  }
+}
