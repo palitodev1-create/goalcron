@@ -342,6 +342,7 @@ function renderVerify(params) {
         <div class="field"><label class="label">6-digit code</label><input class="input" name="code" inputmode="numeric" maxlength="6" placeholder="000000" style="letter-spacing:8px;font-size:20px;text-align:center;font-weight:800" required /></div>
         <button class="btn block" type="submit">Verify & continue</button>
       </form>
+      <button class="btn ghost block" style="margin-top:10px" id="tg-alt">Verify via Telegram instead</button>
       <div class="row between" style="margin-top:12px">
         <button class="small green" id="resend">Resend code</button>
         <a class="small dim" href="#/auth">Back to login</a>
@@ -349,16 +350,24 @@ function renderVerify(params) {
     </div>
   `);
   const err = (m) => { $("#verify-err").innerHTML = `<div class="err" style="margin-bottom:10px">${esc(m)}</div>`; };
-  const doResend = async () => {
+  const doResend = async (method) => {
     try {
-      const d = await api("/auth/resend-code", { method: "POST", body: { email } });
+      const d = await api("/auth/resend-code", { method: "POST", body: { email, method } });
       toast(d.message || "Code sent");
-      if (d.needs_telegram_link) toast("Link Telegram first, then tap resend again.", "warn");
+      if (d.needs_telegram_link) {
+        sessionStorage.setItem("gc_verify_method", "telegram");
+        toast("Link Telegram first, then tap the button again.", "warn");
+        location.hash = "#/verify"; render();
+      } else if (method === "telegram") {
+        sessionStorage.setItem("gc_verify_method", "telegram");
+        location.hash = "#/verify"; render();
+      }
     } catch (ex) { err(ex.message); }
   };
-  $("#resend").addEventListener("click", doResend);
+  $("#resend").addEventListener("click", () => doResend(method === "telegram" ? "telegram" : undefined));
+  $("#tg-alt")?.addEventListener("click", () => doResend("telegram"));
   const lb = $("#linked-btn");
-  if (lb) lb.addEventListener("click", doResend);
+  if (lb) lb.addEventListener("click", () => doResend("telegram"));
   $("#verify-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const code = new FormData(e.target).get("code");
@@ -429,7 +438,7 @@ async function renderHome() {
           <div class="tiny dim" style="letter-spacing:1px;font-weight:700">TOTAL BALANCE</div>
           <div class="balance-total"><b>${money(total)}</b><small>USD</small></div>
         </div>
-        <div class="pill live"><span class="dot"></span>${live.length} LIVE</div>
+        <div class="pill ${live.length ? "live" : ""}">${live.length ? '<span class="dot"></span>' : ""}${live.length} LIVE</div>
       </div>
       <div class="bal-split">
         <div class="bal-box"><span>Deposit balance</span><b class="green">${money(S.user?.deposit_balance)}</b></div>
@@ -557,7 +566,7 @@ async function renderMatches(planId) {
   }
   S.filters = { category: "all", search: "", status: "" };
   mount(`
-    ${planId ? `<div class="card tight glow" id="plan-bar"></div>` : `<div class="row between" style="margin-bottom:10px"><div><h2 style="margin:0;font-size:19px">Matches</h2><div class="tiny dim">9 leagues · live scores · Africa/Lagos time</div></div><a class="btn sm ghost" href="#/home">Plans</a></div>`}
+    ${planId ? `<div class="card tight glow" id="plan-bar"></div>` : `<div class="row between" style="margin-bottom:10px"><div><h2 style="margin:0;font-size:19px">Matches</h2><div class="tiny dim">All competitions · Africa/Lagos time</div></div><a class="btn sm ghost" href="#/home">Plans</a></div>`}
     <div class="card tight" style="margin:10px 0">
       <div class="row" style="gap:8px;margin-bottom:9px">
         <div style="position:relative;flex:1">
@@ -632,7 +641,7 @@ async function loadMatches(showLoader) {
 function renderMatchList(d) {
   const list = d.matches || [];
   const count = $("#m-count");
-  if (count) count.textContent = `Showing ${list.length} matches from ${d.leagues_count || 9} leagues${d.source === "api" ? " · API fallback" : ""}`;
+  if (count) count.textContent = `Showing ${list.length} matches from ${d.leagues_count || 9} leagues${d.betting_available !== undefined ? ` · ${d.betting_available} open for betting` : ""}${d.source === "api" ? " · API fallback" : ""}`;
   const notice = $("#m-notice");
   if (notice) notice.innerHTML = d.message ? `<div class="notice" style="margin-bottom:9px">${esc(d.message)}</div>` : "";
   const root = $("#match-list");

@@ -150,6 +150,7 @@ auth.post("/signup", async (c) => {
 auth.post("/resend-code", async (c) => {
   const b = await c.req.json().catch(() => ({}));
   const email = String(b.email || "").trim().toLowerCase();
+  const settings = await getSettings(c.env);
   const user = await findByEmail(c.env, email);
   if (!user) return c.json({ error: "Account not found." }, 404);
   if (user.is_verified) return c.json({ error: "This account is already verified. Please log in." }, 400);
@@ -160,16 +161,24 @@ auth.post("/resend-code", async (c) => {
     .bind(user.id, now() - 600)
     .first<{ c: number }>();
   if ((recent?.c || 0) >= 3) return c.json({ error: "Maximum 3 codes per 10 minutes. Please wait." }, 429);
+  const requested = String(b.method || "") === "telegram" ? "telegram" : "";
+  const switching = !!requested && requested !== user.verification_method;
   const last = await c.env.DB.prepare(
     "SELECT created_at FROM verification_codes WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
   )
     .bind(user.id)
     .first<{ created_at: number }>();
-  if (last && now() - last.created_at < 60) {
+  if (!switching && last && now() - last.created_at < 60) {
     return c.json({ error: `Please wait ${60 - (now() - last.created_at)} seconds before resending.` }, 429);
   }
 
-  const method = user.verification_method === "telegram" ? "telegram" : "email";
+  let method = requested || (user.verification_method === "telegram" ? "telegram" : "email");
+  if (method === "telegram" && settings.verification_telegram !== "1") {
+    return c.json({ error: "Telegram verification is disabled by the administrator." }, 400);
+  }
+  if (requested && requested !== user.verification_method) {
+    await c.env.DB.prepare("UPDATE users SET verification_method = ? WHERE id = ?").bind(requested, user.id).run();
+  }
   const code = await createVerification(c.env, user, method);
   const delivered = await deliverCode(c.env, user, method, code);
   return c.json({ ok: delivered.ok, message: delivered.message, needs_telegram_link: delivered.needs_link, verification_method: method });
